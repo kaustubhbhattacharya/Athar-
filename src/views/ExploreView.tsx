@@ -1,0 +1,863 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Accessibility,
+  ArrowLeft,
+  ArrowRight,
+  Calendar,
+  CalendarCheck,
+  ChevronRight,
+  Cloud,
+  CloudRain,
+  CloudSun,
+  Compass,
+  Droplets,
+  Eye,
+  Heart,
+  Landmark,
+  Map as MapIcon,
+  MapPin,
+  Mic,
+  Moon,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Sun,
+  Sunset,
+  Utensils,
+  Wind,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { haversineKm, POIS, TOWN_COORDS, TOWN_WEATHER } from '../data/dataset';
+import { IMAGES } from '../data/images';
+import { getCopy } from '../i18n/translations';
+import { AtharBrandHeader } from '../components/AtharBrandHeader';
+import { CrowdPill, PodPill, ProvenancePill, VehicleTierPill } from '../components/Badges';
+import { ExploreMap } from '../components/ExploreMap';
+
+export const ExploreView: React.FC = () => {
+  const {
+    lang,
+    isRtl,
+    town,
+    exploreView,
+    setExploreView,
+    setActiveTab,
+    setSelectedPoi,
+    isSaved,
+    toggleSavePoi,
+    askAthar,
+    podOnly,
+    setPodOnly,
+  } = useApp();
+  const copy = getCopy(lang);
+  const weather = TOWN_WEATHER[town];
+  const origin = TOWN_COORDS[town];
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showAllNearby, setShowAllNearby] = useState(false);
+  const [storyIdx, setStoryIdx] = useState(0);
+  const [expandedStory, setExpandedStory] = useState(false);
+
+  const townLabel = town === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
+
+  const townPois = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return POIS.filter((p) => {
+      if (p.town !== town) return false;
+      if (podOnly && !p.step_free) return false;
+      if (!q) return true;
+      return (
+        p.name_en.toLowerCase().includes(q) ||
+        p.name_ar.includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.short_description_en.toLowerCase().includes(q)
+      );
+    }).sort(
+      (a, b) =>
+        haversineKm(origin.lat, origin.lng, a.lat, a.lng) -
+        haversineKm(origin.lat, origin.lng, b.lat, b.lng)
+    );
+  }, [town, podOnly, searchQuery, origin.lat, origin.lng]);
+
+  const heritageStories = useMemo(() => {
+    const list = POIS.filter((p) => p.town === town && p.is_heritage_story);
+    return list.length > 0 ? list : POIS.filter((p) => p.is_heritage_story);
+  }, [town]);
+
+  const foodSpots = useMemo(() => {
+    const townFood = POIS.filter((p) => p.town === town && (p.category === 'Food' || p.category === 'Cafe'));
+    return townFood.length > 0
+      ? townFood
+      : POIS.filter((p) => p.category === 'Food' || p.category === 'Cafe');
+  }, [town]);
+
+  const happeningNow = useMemo(() => {
+    const live = POIS.filter((p) => p.town === town && p.is_happening_now);
+    return live.length > 0 ? live : POIS.filter((p) => p.is_happening_now);
+  }, [town]);
+
+  const quickActions: {
+    id: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    active: boolean;
+    onClick: () => void;
+  }[] = [
+    {
+      id: 'overview',
+      label: lang === 'ar' ? 'اليوم' : 'Today',
+      icon: Sun,
+      active: exploreView === 'overview',
+      onClick: () => setExploreView('overview'),
+    },
+    {
+      id: 'places',
+      label: copy.categories.places,
+      icon: MapPin,
+      active: exploreView === 'places',
+      onClick: () => setExploreView('places'),
+    },
+    {
+      id: 'map',
+      label: copy.categories.map,
+      icon: MapIcon,
+      active: exploreView === 'map',
+      onClick: () => setExploreView('map'),
+    },
+    {
+      id: 'heritage',
+      label: copy.categories.heritage,
+      icon: Landmark,
+      active: exploreView === 'heritage',
+      onClick: () => {
+        setStoryIdx(0);
+        setExpandedStory(false);
+        setExploreView('heritage');
+      },
+    },
+    {
+      id: 'food',
+      label: copy.categories.food,
+      icon: Utensils,
+      active: exploreView === 'food',
+      onClick: () => setExploreView('food'),
+    },
+    {
+      id: 'live',
+      label: copy.categories.live,
+      icon: Calendar,
+      active: exploreView === 'live',
+      onClick: () => setExploreView('live'),
+    },
+    {
+      id: 'safety',
+      label: copy.categories.safety,
+      icon: ShieldCheck,
+      active: false,
+      onClick: () => setActiveTab('sos'),
+    },
+    {
+      id: 'shopping',
+      label: copy.categories.shopping,
+      icon: ShoppingBag,
+      active: false,
+      onClick: () => setActiveTab('souq'),
+    },
+    {
+      id: 'bookings',
+      label: copy.categories.bookings,
+      icon: CalendarCheck,
+      active: false,
+      onClick: () => setActiveTab('trips'),
+    },
+  ];
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchQuery.trim()) {
+      askAthar(searchQuery.trim());
+    }
+  };
+
+  const currentStory = heritageStories[storyIdx % Math.max(1, heritageStories.length)];
+
+  return (
+    <div className="pb-28">
+      <AtharBrandHeader subtitleMode="tagline" />
+
+      <div className="px-4 space-y-3.5">
+        {/* Search Input Bar matching Pages 4 & 5 */}
+        <form onSubmit={handleSearchSubmit} className="relative">
+          <div className="glass-tile rounded-full px-3.5 py-2.5 flex items-center gap-2.5">
+            <Search className="w-4 h-4 text-[#7B694D] shrink-0" />
+            <input
+              id="explore-search-input"
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={copy.explore.searchPlaceholder}
+              className="w-full bg-transparent text-[13px] text-[#352B1D] placeholder:text-[#86765C] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => askAthar(lang === 'ar' ? `خطّط لي يوماً في ${townLabel}` : `Plan a relaxed day in ${town}`)}
+              className="text-[#7B694D] hover:text-[#352B1D] p-0.5"
+              aria-label="Ask Athar voice guide"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+          </div>
+        </form>
+
+        {/* Horizontal Category Icon Strip matching Pages 4, 5, 8, 12 */}
+        <div className="flex items-start gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          {quickActions.map((act) => {
+            const Icon = act.icon;
+            return (
+              <button
+                key={act.id}
+                id={`explore-cat-${act.id}`}
+                type="button"
+                onClick={act.onClick}
+                className="shrink-0 flex flex-col items-center gap-1 w-[62px] group"
+              >
+                <div
+                  className={`w-[50px] h-[50px] rounded-[17px] flex items-center justify-center transition-all ${
+                    act.active
+                      ? 'gold-pill scale-[1.03]'
+                      : 'glass-tile text-[#483B27] group-hover:bg-white/80'
+                  }`}
+                >
+                  <Icon className="w-5 h-5 stroke-[1.75]" />
+                </div>
+                <span
+                  className={`text-[10.5px] text-center leading-tight line-clamp-2 ${
+                    act.active ? 'font-bold text-[#322614]' : 'font-medium text-[#5A4C36]'
+                  }`}
+                >
+                  {act.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* ================================================================ */}
+        {/* SUB-VIEW 1: OVERVIEW (Page 4 Weather + Page 7 Map + Page 5 List) */}
+        {/* ================================================================ */}
+        {exploreView === 'overview' && (
+          <div className="space-y-4">
+            {/* Hero Town Scenic Banner + Frosted Weather Panel (Page 4) */}
+            <section className="relative rounded-[28px] overflow-hidden shadow-glass border border-white/75">
+              {/* Scenic header photo */}
+              <div className="relative h-40">
+                <img
+                  src={town === 'Liwa' ? IMAGES.dunes : IMAGES.fort}
+                  alt={townLabel}
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-[#F4EAD8]" />
+                {/* Town pin callout matching Page 4 */}
+                <div className="absolute top-12 end-5 flex flex-col items-center">
+                  <div className="glass-panel rounded-full px-3 py-1 text-xs font-bold text-[#342919] flex items-center gap-1 shadow-md">
+                    <MapPin className="w-3.5 h-3.5 text-[#B47D22]" />
+                    <span>{townLabel}</span>
+                  </div>
+                  <span className="mt-1.5 w-3 h-3 rounded-full bg-[#E8B750] ring-4 ring-white/85 shadow" />
+                </div>
+              </div>
+
+              {/* Overlapping Frosted Glass Weather Sheet (Page 4) */}
+              <div className="-mt-7 relative z-10 glass-panel rounded-t-[28px] p-4">
+                <div className="w-10 h-1 rounded-full bg-[#8D7D63]/35 mx-auto mb-3" />
+
+                <div className="flex items-start justify-between">
+                  <div>
+                    <h1 className="text-[20px] font-bold text-[#322717]">
+                      {copy.explore.todayIn} {townLabel}
+                    </h1>
+                    <div className="text-[48px] font-bold leading-none text-[#3C3825] mt-1 tracking-tight">
+                      {weather.tempC}°
+                    </div>
+                    <p className="text-xs text-[#6E604A] font-medium mt-1">
+                      {copy.explore.feelsLike} {weather.feelsLikeC}° ·{' '}
+                      {lang === 'ar' ? weather.condition_ar : weather.condition_en}
+                    </p>
+                  </div>
+
+                  {/* Glowing Sun Orb matching Page 4 */}
+                  <div className="relative w-16 h-16 mt-1 flex items-center justify-center">
+                    <div className="absolute inset-0 rounded-full bg-[#F5C656]/45 blur-xl" />
+                    <div className="relative w-14 h-14 rounded-full bg-gradient-to-br from-[#FFF2B8] via-[#F7CA5E] to-[#E29A2B] shadow-[0_8px_22px_rgba(226,154,43,0.48)]" />
+                  </div>
+                </div>
+
+                {/* 2x3 Weather Metric Glass Tiles (Page 4) */}
+                <div className="grid grid-cols-2 gap-2 mt-4">
+                  <div className="glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5">
+                    <Cloud className="w-4 h-4 text-[#6C5E44]" />
+                    <div>
+                      <div className="text-[10.5px] text-[#72634C]">{copy.explore.skyCover}</div>
+                      <div className="text-sm font-bold text-[#322717]">{weather.skyCoverPct}%</div>
+                    </div>
+                  </div>
+                  <div className="glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5">
+                    <CloudRain className="w-4 h-4 text-[#6C5E44]" />
+                    <div>
+                      <div className="text-[10.5px] text-[#72634C]">{copy.explore.rainChance}</div>
+                      <div className="text-sm font-bold text-[#322717]">{weather.rainChancePct}%</div>
+                    </div>
+                  </div>
+                  <div className="glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5">
+                    <Eye className="w-4 h-4 text-[#6C5E44]" />
+                    <div>
+                      <div className="text-[10.5px] text-[#72634C]">{copy.explore.visibility}</div>
+                      <div className="text-sm font-bold text-[#322717]">{weather.visibilityKm} km</div>
+                    </div>
+                  </div>
+                  <div className="glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5">
+                    <Droplets className="w-4 h-4 text-[#6C5E44]" />
+                    <div>
+                      <div className="text-[10.5px] text-[#72634C]">{copy.explore.humidity}</div>
+                      <div className="text-sm font-bold text-[#322717]">{weather.humidityPct}%</div>
+                    </div>
+                  </div>
+                  <div className="glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5">
+                    <Sun className="w-4 h-4 text-[#6C5E44]" />
+                    <div>
+                      <div className="text-[10.5px] text-[#72634C]">{copy.explore.uvIndex}</div>
+                      <div className="text-sm font-bold text-[#322717]">
+                        {weather.uvIndex} ({lang === 'ar' ? weather.uvLabel_ar : weather.uvLabel_en})
+                      </div>
+                    </div>
+                  </div>
+                  <div className="glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5">
+                    <Wind className="w-4 h-4 text-[#6C5E44]" />
+                    <div>
+                      <div className="text-[10.5px] text-[#72634C]">{copy.explore.wind}</div>
+                      <div className="text-sm font-bold text-[#322717]">{weather.windKmh} km/h</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Hourly Weather Strip (Page 4) */}
+                <div className="glass-tile rounded-[18px] p-1.5 mt-3 grid grid-cols-6 gap-1">
+                  {weather.hourly.map((h, idx) => (
+                    <div
+                      key={h.label_en}
+                      className={`rounded-[14px] py-2 flex flex-col items-center gap-1 ${
+                        idx === 0 ? 'bg-[#F5DCA0]/65 shadow-inner' : ''
+                      }`}
+                    >
+                      <span className="text-[10px] font-semibold text-[#5B4D37]">
+                        {lang === 'ar' ? h.label_ar : h.label_en}
+                      </span>
+                      {h.icon === 'sun' && <Sun className="w-4 h-4 text-[#D69628]" />}
+                      {h.icon === 'partly' && <CloudSun className="w-4 h-4 text-[#B78430]" />}
+                      {h.icon === 'moon' && <Moon className="w-4 h-4 text-[#6F624D]" />}
+                      <span className="text-xs font-bold text-[#322717]">{h.tempC}°</span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Best time outdoors + Dark-Sky Stargazing & Safe-Exit Countdown (Feature 9) */}
+                <div className="mt-3 space-y-2">
+                  <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[#473A26]">
+                    <Calendar className="w-3.5 h-3.5 text-[#8A6728]" />
+                    <span>{lang === 'ar' ? weather.bestOutdoors_ar : weather.bestOutdoors_en}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-[15px] bg-[#2D2A3E]/90 text-[#F8EED8] px-3 py-2 flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-[#F3C86A] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[9.5px] uppercase tracking-wider text-[#D9C7A3]">
+                          {copy.explore.stargazingIndex}
+                        </div>
+                        <div className="text-xs font-bold truncate">
+                          {weather.stargazingScore}/10 · Bortle {weather.bortleClass}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-[15px] bg-[#F8E7D2]/90 border border-[#E2BE8D] text-[#5C3A14] px-3 py-2 flex items-center gap-2">
+                      <Sunset className="w-4 h-4 text-[#C45E2C] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[9.5px] font-semibold text-[#8A5422] truncate">
+                          {copy.explore.safeExitTitle}
+                        </div>
+                        <div className="text-xs font-bold">
+                          {weather.safeExitMinutesLeft}m · {weather.sunsetTime}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Interactive MapLibre Section right inside Explore (Page 7) */}
+            <section className="space-y-2">
+              <div className="flex items-center justify-between px-0.5">
+                <h2 className="text-[18px] font-bold text-[#322717] flex items-center gap-1.5">
+                  <Compass className="w-4 h-4 text-[#A97822]" />
+                  <span>{copy.explore.exploreMapTitle}</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setExploreView('map')}
+                  className="text-xs font-semibold text-[#7A5B26] inline-flex items-center gap-0.5"
+                >
+                  <span>{copy.explore.seeAll}</span>
+                  <ChevronRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
+                </button>
+              </div>
+              <ExploreMap heightClass="h-[295px]" />
+            </section>
+
+            {/* Discover Nearby Horizontal Cards (Page 7) + Vertical Preview (Page 5) */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between px-0.5">
+                <h2 className="text-[19px] font-bold text-[#322717]">{copy.explore.discoverNearby}</h2>
+                <button
+                  type="button"
+                  onClick={() => setExploreView('places')}
+                  className="text-xs font-semibold text-[#6F5834] inline-flex items-center gap-0.5"
+                >
+                  <span>{copy.explore.seeAll}</span>
+                  <ChevronRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
+                </button>
+              </div>
+
+              <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                {townPois.slice(0, 6).map((poi) => {
+                  const kind = poi.category === 'Food' || poi.category === 'Cafe' ? 'restaurant' : 'place';
+                  const saved = isSaved(`${kind}:${poi.slug}`);
+                  const dist = Math.max(0.8, haversineKm(origin.lat, origin.lng, poi.lat, poi.lng));
+                  return (
+                    <div
+                      key={poi.slug}
+                      onClick={() => setSelectedPoi(poi)}
+                      className="shrink-0 w-[205px] glass-panel rounded-[22px] overflow-hidden cursor-pointer transition active:scale-[0.98]"
+                    >
+                      <div className="relative h-28">
+                        <img
+                          src={poi.image_url}
+                          alt={lang === 'ar' ? poi.name_ar : poi.name_en}
+                          className="w-full h-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSavePoi(poi);
+                          }}
+                          className="absolute top-2 end-2 w-7 h-7 rounded-full bg-white/80 backdrop-blur flex items-center justify-center"
+                          aria-label="Save place"
+                        >
+                          <Heart
+                            className={`w-3.5 h-3.5 ${
+                              saved ? 'fill-[#D4972F] text-[#D4972F]' : 'text-[#4B3F2B]'
+                            }`}
+                          />
+                        </button>
+                        <div className="absolute bottom-2 start-2">
+                          <VehicleTierPill tier={poi.vehicle_tier} lang={lang} />
+                        </div>
+                      </div>
+                      <div className="p-2.5">
+                        <h3 className="font-bold text-[13.5px] text-[#312616] truncate">
+                          {lang === 'ar' ? poi.name_ar : poi.name_en}
+                        </h3>
+                        <p className="text-[11px] text-[#6B5C45] truncate mt-0.5">
+                          {lang === 'ar' ? poi.category_ar : poi.category} ·{' '}
+                          {lang === 'ar' ? poi.provenance_badge : poi.provenance_badge}
+                        </p>
+                        <div className="flex items-center justify-between mt-1.5 text-[11px] font-semibold text-[#5C4D36]">
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-[#9B6F26]" />
+                            {dist.toFixed(1)} km
+                          </span>
+                          {poi.step_free && <Accessibility className="w-3.5 h-3.5 text-[#1D6A87]" />}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* SUB-VIEW 2: PLACES — DISCOVER NEARBY LIST (Page 5)               */}
+        {/* ================================================================ */}
+        {exploreView === 'places' && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h1 className="text-[22px] font-bold text-[#322717]">{copy.explore.discoverNearby}</h1>
+              <button
+                type="button"
+                onClick={() => setPodOnly((p) => !p)}
+                className={`rounded-full px-3 py-1 text-[11px] font-bold inline-flex items-center gap-1 transition ${
+                  podOnly ? 'bg-[#1D6A87] text-white' : 'glass-tile text-[#4C3F2C]'
+                }`}
+              >
+                <Accessibility className="w-3.5 h-3.5" />
+                <span>{podOnly ? copy.explore.podFilterActive : copy.explore.podFilter}</span>
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {(showAllNearby ? townPois : townPois.slice(0, 6)).map((poi, idx) => {
+                const dist = Math.max(0.8, haversineKm(origin.lat, origin.lng, poi.lat, poi.lng));
+                return (
+                  <button
+                    key={poi.slug}
+                    type="button"
+                    onClick={() => setSelectedPoi(poi)}
+                    className={`w-full text-start rounded-[22px] p-2.5 flex items-center gap-3 transition active:scale-[0.99] ${
+                      idx === 1 ? 'glass-card-highlight' : 'glass-panel'
+                    }`}
+                  >
+                    <div className="flex-1 min-w-0 ps-1">
+                      <h3 className="font-bold text-[15px] text-[#312615] leading-snug truncate">
+                        {lang === 'ar' ? poi.name_ar : poi.name_en}
+                      </h3>
+                      <p className="text-[11.5px] text-[#64553F] line-clamp-2 mt-0.5 leading-snug">
+                        {lang === 'ar' ? poi.short_description_ar : poi.short_description_en}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                        <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#5A4B35]">
+                          <MapPin className="w-3 h-3 text-[#9B6E24]" />
+                          {dist.toFixed(1)} km
+                        </span>
+                        <span className="glass-tile rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[#4B3D28]">
+                          {lang === 'ar' ? poi.category_ar : poi.category}
+                        </span>
+                        <VehicleTierPill tier={poi.vehicle_tier} lang={lang} />
+                        {poi.step_free && <PodPill lang={lang} />}
+                      </div>
+                    </div>
+
+                    <div className="w-[108px] h-[82px] rounded-[16px] overflow-hidden shrink-0 shadow-sm border border-white/70">
+                      <img
+                        src={poi.image_url}
+                        alt={lang === 'ar' ? poi.name_ar : poi.name_en}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {townPois.length > 6 && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAllNearby((s) => !s)}
+                  className="gold-pill rounded-full px-8 py-2.5 text-sm font-bold"
+                >
+                  {showAllNearby ? copy.explore.showLess : `${copy.explore.viewMore} (${townPois.length})`}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================================================================ */}
+        {/* SUB-VIEW 3: FULL INTERACTIVE MAP (Page 7)                        */}
+        {/* ================================================================ */}
+        {exploreView === 'map' && (
+          <section className="space-y-3">
+            <ExploreMap heightClass="h-[430px]" />
+          </section>
+        )}
+
+        {/* ================================================================ */}
+        {/* SUB-VIEW 4: HERITAGE — "ROOTS" STORY CAROUSEL (Page 12)          */}
+        {/* ================================================================ */}
+        {exploreView === 'heritage' && currentStory && (
+          <section className="space-y-3">
+            <div>
+              <h1 className="text-[28px] font-extrabold text-[#312615] leading-tight">
+                {copy.explore.roots}
+              </h1>
+              <p className="text-xs text-[#6B5B44] font-medium mt-0.5">{copy.explore.rootsSub}</p>
+            </div>
+
+            <div className="relative">
+              <div className="glass-panel rounded-[28px] overflow-hidden p-2.5">
+                <div className="relative h-[300px] rounded-[22px] overflow-hidden">
+                  <img
+                    src={currentStory.image_url}
+                    alt={lang === 'ar' ? currentStory.name_ar : currentStory.name_en}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#F4EAD6] via-[#F4EAD6]/35 to-transparent" />
+                  <div className="absolute top-3 start-3">
+                    <ProvenancePill badge={currentStory.provenance_badge} lang={lang} />
+                  </div>
+                </div>
+
+                <div className="-mt-16 relative z-10 px-3 pb-3">
+                  <h2 className="text-[23px] font-bold text-[#322716] leading-tight">
+                    {lang === 'ar'
+                      ? currentStory.heritage_story_title_ar || currentStory.name_ar
+                      : currentStory.heritage_story_title_en || currentStory.name_en}
+                  </h2>
+                  <p className={`text-[13px] text-[#4C3F2C] mt-1.5 leading-relaxed ${expandedStory ? '' : 'line-clamp-3'}`}>
+                    {lang === 'ar'
+                      ? currentStory.heritage_story_ar || currentStory.description_ar
+                      : currentStory.heritage_story_en || currentStory.description_en}
+                  </p>
+
+                  <div className="flex items-center gap-2 mt-4">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedStory((e) => !e)}
+                      className="gold-pill flex-1 rounded-full py-2.5 px-4 text-sm font-bold inline-flex items-center justify-center gap-2"
+                    >
+                      <span>{expandedStory ? copy.explore.closeStory : copy.explore.readStory}</span>
+                      {isRtl ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPoi(currentStory)}
+                      className="glass-tile rounded-full py-2.5 px-4 text-xs font-bold text-[#3D311E]"
+                    >
+                      {lang === 'ar' ? 'الموقع' : 'Visit'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Story Carousel Dots & Controls matching Page 12 */}
+              <div className="flex items-center justify-center gap-3 mt-3.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandedStory(false);
+                    setStoryIdx((i) => (i - 1 + heritageStories.length) % heritageStories.length);
+                  }}
+                  className="glass-tile w-8 h-8 rounded-full flex items-center justify-center text-[#4D3F2A]"
+                  aria-label="Previous story"
+                >
+                  <ArrowLeft className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
+                </button>
+                <div className="flex items-center gap-1.5">
+                  {heritageStories.map((st, idx) => (
+                    <button
+                      key={st.slug}
+                      type="button"
+                      onClick={() => {
+                        setExpandedStory(false);
+                        setStoryIdx(idx);
+                      }}
+                      className={`h-2 rounded-full transition-all ${
+                        idx === storyIdx % heritageStories.length
+                          ? 'w-7 bg-[#D69E39]'
+                          : 'w-2 bg-[#7A8450]/45'
+                      }`}
+                      aria-label={`Story ${idx + 1}`}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandedStory(false);
+                    setStoryIdx((i) => (i + 1) % heritageStories.length);
+                  }}
+                  className="glass-tile w-8 h-8 rounded-full flex items-center justify-center text-[#4D3F2A]"
+                  aria-label="Next story"
+                >
+                  <ArrowRight className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ================================================================ */}
+        {/* SUB-VIEW 5: FOOD — "TABLES WORTH TRYING" (Page 8)                */}
+        {/* ================================================================ */}
+        {exploreView === 'food' && (
+          <section className="space-y-3">
+            <div>
+              <h1 className="text-[24px] font-bold text-[#312615]">
+                {copy.explore.exploreTown} {townLabel}
+              </h1>
+              <p className="text-xs text-[#6B5B44]">{copy.explore.exploreSubtitle}</p>
+            </div>
+
+            <div className="glass-panel rounded-[26px] p-3.5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-[19px] font-bold text-[#322716]">
+                    {copy.explore.tablesWorthTrying}
+                  </h2>
+                  <p className="text-xs text-[#6B5C45]">{copy.explore.localFavourites}</p>
+                </div>
+                <span className="glass-tile w-8 h-8 rounded-full flex items-center justify-center text-[#5A4B34]">
+                  <ChevronRight className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {foodSpots.map((spot) => {
+                  const saved = isSaved(`restaurant:${spot.slug}`);
+                  const dist = Math.max(0.9, haversineKm(origin.lat, origin.lng, spot.lat, spot.lng));
+                  return (
+                    <div
+                      key={spot.slug}
+                      onClick={() => setSelectedPoi(spot)}
+                      className="glass-tile rounded-[20px] overflow-hidden cursor-pointer transition active:scale-[0.98]"
+                    >
+                      <div className="relative h-28">
+                        <img
+                          src={spot.image_url}
+                          alt={lang === 'ar' ? spot.name_ar : spot.name_en}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-2 start-2 rounded-full bg-[#687939]/92 text-white text-[9.5px] font-bold px-2 py-0.5">
+                          {copy.explore.openNow}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSavePoi(spot);
+                          }}
+                          className="absolute top-2 end-2 w-7 h-7 rounded-full bg-white/80 backdrop-blur flex items-center justify-center"
+                          aria-label="Save restaurant"
+                        >
+                          <Heart
+                            className={`w-3.5 h-3.5 ${
+                              saved ? 'fill-[#D4972F] text-[#D4972F]' : 'text-[#4B3F2B]'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                      <div className="p-2.5">
+                        <h3 className="font-bold text-[13px] text-[#312615] truncate">
+                          {lang === 'ar' ? spot.name_ar : spot.name_en}
+                        </h3>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          <span className="rounded-full bg-[#E8EDDA] text-[#455622] px-2 py-0.5 text-[10px] font-semibold truncate">
+                            {lang === 'ar' ? spot.cuisine_ar || spot.category_ar : spot.cuisine_en || spot.category}
+                          </span>
+                          <span className="text-[10px] font-bold text-[#6C5D44]">
+                            {spot.price_level || 'AED'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between mt-2 text-[10.5px] text-[#5D4E38] font-semibold">
+                          <span className="inline-flex items-center gap-0.5">
+                            <MapPin className="w-3 h-3 text-[#9B6E24]" />
+                            {dist.toFixed(1)} km
+                          </span>
+                          {spot.rating && (
+                            <span className="inline-flex items-center gap-0.5">
+                              <Star className="w-3 h-3 fill-[#DE9E2D] text-[#DE9E2D]" />
+                              {spot.rating.toFixed(1)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ================================================================ */}
+        {/* SUB-VIEW 6: LIVE ACTIVITIES — "HAPPENING NOW" (Page 9)           */}
+        {/* ================================================================ */}
+        {exploreView === 'live' && (
+          <section className="space-y-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#D99B2E] ring-4 ring-[#F3D185]/60" />
+                <h1 className="text-[24px] font-bold text-[#312615]">{copy.explore.happeningNow}</h1>
+              </div>
+              <p className="text-xs text-[#6B5B44] mt-0.5">
+                {lang === 'ar' ? `مباشر في ${townLabel}، ${copy.explore.liveUpdated}` : `Live in ${townLabel}, ${copy.explore.liveUpdated}`}
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              {happeningNow.map((act, idx) => {
+                const dist = Math.max(1.2, haversineKm(origin.lat, origin.lng, act.lat, act.lng));
+                return (
+                  <div key={act.slug} className="glass-panel rounded-[24px] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="w-6 h-6 rounded-full bg-[#F4DCA1] text-[#5B4112] text-xs font-extrabold flex items-center justify-center">
+                        {idx + 1}
+                      </span>
+                      <CrowdPill status={act.crowd_status} lang={lang} />
+                    </div>
+
+                    <div className="flex gap-3 items-start">
+                      <div className="flex-1 min-w-0">
+                        <h3 className="font-bold text-[15.5px] text-[#312615] leading-snug">
+                          {lang === 'ar'
+                            ? act.activity_title_ar || act.name_ar
+                            : act.activity_title_en || act.name_en}
+                        </h3>
+                        <p className="text-[11.5px] text-[#5E503B] leading-relaxed mt-1 line-clamp-3">
+                          {lang === 'ar' ? act.short_description_ar : act.short_description_en}
+                        </p>
+                      </div>
+                      <div
+                        onClick={() => setSelectedPoi(act)}
+                        className="w-[112px] h-[84px] rounded-[16px] overflow-hidden shrink-0 border border-white/75 shadow-sm cursor-pointer"
+                      >
+                        <img
+                          src={act.image_url}
+                          alt={lang === 'ar' ? act.name_ar : act.name_en}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-[#4B3B22]/10 flex items-center justify-between gap-2 text-[11px] font-semibold text-[#5B4C35]">
+                      <div className="flex items-center gap-3">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5 text-[#8A6728]" />
+                          {lang === 'ar' ? act.activity_time_ar || 'اليوم' : act.activity_time_en || 'Today'}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5 text-[#8A6728]" />
+                          {dist.toFixed(1)} km
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          askAthar(
+                            lang === 'ar'
+                              ? `أضف ${act.activity_title_ar || act.name_ar} إلى جدول رحلتي في ${townLabel}`
+                              : `Plan a trip around ${act.activity_title_en || act.name_en} in ${townLabel}`
+                          )
+                        }
+                        className="glass-tile rounded-full px-3 py-1 text-xs font-bold text-[#3D311E] inline-flex items-center gap-0.5 hover:bg-white/80"
+                      >
+                        <span>{copy.explore.planIt}</span>
+                        <ChevronRight className={`w-3.5 h-3.5 ${isRtl ? 'rotate-180' : ''}`} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+};

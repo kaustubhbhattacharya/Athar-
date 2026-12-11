@@ -1,0 +1,383 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark,
+  Check,
+  MessageCircle,
+  Palmtree,
+  Phone,
+  Search,
+  Shirt,
+  Sparkles,
+  Star,
+  UtensilsCrossed,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { SOUQ_ITEMS, SOUQ_STORES, whatsappUrl } from '../data/dataset';
+import { getCopy } from '../i18n/translations';
+import { AtharBrandHeader, AtharDuneMark } from '../components/AtharBrandHeader';
+import { CrowdPill, ProvenancePill } from '../components/Badges';
+import type { SouqStore } from '../types/athar';
+
+const CATEGORIES: { id: string; en: string; ar: string }[] = [
+  { id: 'All', en: 'All', ar: 'الكل' },
+  { id: 'Crafts', en: 'Crafts', ar: 'حرف يدوية' },
+  { id: 'Dates and Sweets', en: 'Dates and Sweets', ar: 'تمور وحلويات' },
+  { id: 'Perfume', en: 'Perfume', ar: 'عطور وعود' },
+  { id: 'Clothing', en: 'Clothing', ar: 'ملابس تراثية' },
+  { id: 'Food', en: 'Food', ar: 'مأكولات' },
+];
+
+function CategoryGlyph({ cat }: { cat: SouqStore['category'] }) {
+  switch (cat) {
+    case 'Crafts':
+      return <Palmtree className="w-5 h-5 text-[#66542B]" />;
+    case 'Dates and Sweets':
+      return <Sparkles className="w-5 h-5 text-[#7A5B22]" />;
+    case 'Perfume':
+      return <Sparkles className="w-5 h-5 text-[#8A6127]" />;
+    case 'Clothing':
+      return <Shirt className="w-5 h-5 text-[#6B5434]" />;
+    default:
+      return <UtensilsCrossed className="w-5 h-5 text-[#735428]" />;
+  }
+}
+
+export const SouqView: React.FC = () => {
+  const {
+    lang,
+    isRtl,
+    town,
+    selectedStore,
+    setSelectedStore,
+    isSaved,
+    toggleSaveStore,
+    setSavedDrawerOpen,
+  } = useApp();
+  const copy = getCopy(lang);
+
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('All');
+  const [selectedItemSlugs, setSelectedItemSlugs] = useState<string[]>([]);
+
+  const stores = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    // Show current town stores first, then other UAE town stores so Souq is always rich
+    return [...SOUQ_STORES]
+      .sort((a, b) => (a.town === town ? -1 : 1) - (b.town === town ? -1 : 1))
+      .filter((s) => {
+        if (category !== 'All' && s.category !== category) return false;
+        if (!q) return true;
+        return (
+          s.name_en.toLowerCase().includes(q) ||
+          s.name_ar.includes(q) ||
+          s.description_en.toLowerCase().includes(q) ||
+          s.category.toLowerCase().includes(q)
+        );
+      });
+  }, [town, category, query]);
+
+  // =========================================================================
+  // STORE DETAIL SCREEN (Page 15 — Menu + Chat on WhatsApp to order)
+  // =========================================================================
+  if (selectedStore) {
+    const storeItems = SOUQ_ITEMS.filter((i) => i.store_slug === selectedStore.slug);
+    const saved = isSaved(`store:${selectedStore.slug}`);
+
+    const toggleItem = (slug: string) => {
+      setSelectedItemSlugs((prev) =>
+        prev.includes(slug) ? prev.filter((x) => x !== slug) : [...prev, slug]
+      );
+    };
+
+    const chosenItems = storeItems.filter((i) => selectedItemSlugs.includes(i.slug));
+    const totalAed = chosenItems.reduce((sum, i) => sum + i.price_aed, 0);
+
+    const orderMessage =
+      chosenItems.length > 0
+        ? lang === 'ar'
+          ? `مرحباً ${selectedStore.name_ar}، أود طلب التالي عبر تطبيق أثر:\n${chosenItems
+              .map((i) => `• ${i.name_ar} (${i.price_aed} د.إ)`)
+              .join('\n')}\nالمجموع التقديري: ${totalAed} د.إ`
+          : `Hello ${selectedStore.name_en}, I found you on Athar and would like to order:\n${chosenItems
+              .map((i) => `• ${i.name_en} (AED ${i.price_aed})`)
+              .join('\n')}\nEstimated total: AED ${totalAed}`
+        : lang === 'ar'
+          ? selectedStore.whatsapp_prefill_ar
+          : selectedStore.whatsapp_prefill_en;
+
+    return (
+      <div className="pb-28">
+        {/* Top Storefront Hero matching Page 15 */}
+        <div className="relative h-64">
+          <img
+            src={selectedStore.image_url}
+            alt={lang === 'ar' ? selectedStore.name_ar : selectedStore.name_en}
+            className="w-full h-full object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-[#EFE3CE]" />
+
+          {/* Top Bar overlay: Back, Athar crest, Bookmark */}
+          <div className="absolute top-3 inset-x-4 flex items-center justify-between">
+            <button
+              id="souq-detail-back"
+              type="button"
+              onClick={() => {
+                setSelectedStore(null);
+                setSelectedItemSlugs([]);
+              }}
+              className="w-10 h-10 rounded-full bg-[#FCF8EF]/82 backdrop-blur-md border border-white/80 flex items-center justify-center text-[#352B1D] shadow-sm active:scale-95"
+              aria-label="Back to Souq"
+            >
+              <ArrowLeft className={`w-5 h-5 ${isRtl ? 'rotate-180' : ''}`} />
+            </button>
+
+            <div className="flex flex-col items-center">
+              <AtharDuneMark className="w-11 h-4" />
+              <span className="text-[12px] tracking-[0.34em] ps-[0.34em] text-[#352A18] font-medium">
+                {copy.brand}
+              </span>
+            </div>
+
+            <button
+              id="souq-detail-save"
+              type="button"
+              onClick={() => toggleSaveStore(selectedStore)}
+              className="w-10 h-10 rounded-full bg-[#FCF8EF]/82 backdrop-blur-md border border-white/80 flex items-center justify-center shadow-sm active:scale-95"
+              aria-label="Save store"
+            >
+              <Bookmark
+                className={`w-4 h-4 ${
+                  saved ? 'fill-[#D4972F] text-[#D4972F]' : 'text-[#352B1D]'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {/* Overlapping Frosted Glass Store Header Card (Page 15) */}
+        <div className="px-4 -mt-12 relative z-10 space-y-4">
+          <div className="glass-panel rounded-[26px] p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h1 className="text-[24px] font-bold text-[#312615] leading-tight">
+                  {lang === 'ar' ? selectedStore.name_ar : selectedStore.name_en}
+                </h1>
+                <p className="text-xs text-[#64553F] mt-1">
+                  {lang === 'ar' ? selectedStore.description_ar : selectedStore.description_en}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 mt-3">
+              <span className="glass-tile rounded-full px-3 py-1 text-xs font-bold text-[#3A2E1B] inline-flex items-center gap-1">
+                <Star className="w-3.5 h-3.5 fill-[#DF9F2C] text-[#DF9F2C]" />
+                {selectedStore.rating.toFixed(1)}
+                <span className="font-normal text-[#6C5D45]">({selectedStore.review_count})</span>
+              </span>
+              <span className="glass-tile rounded-full px-3 py-1 text-xs font-semibold text-[#3C5022]">
+                <strong className="text-[#4F6B28]">{copy.souq.open}</strong>{' '}
+                {lang === 'ar' ? selectedStore.hours_ar : selectedStore.hours}
+              </span>
+              <CrowdPill status={selectedStore.crowd_status} lang={lang} />
+              <ProvenancePill badge={selectedStore.provenance_badge} lang={lang} />
+            </div>
+
+            <div className="mt-2.5 text-[11px] font-semibold text-[#5E6D35]">
+              {copy.souq.zeroCommission}
+            </div>
+          </div>
+
+          {/* Menu 2x2 Grid matching Page 15 */}
+          <div>
+            <div className="flex items-center justify-between mb-2.5 px-0.5">
+              <h2 className="text-[20px] font-bold text-[#312615]">{copy.souq.menu}</h2>
+              <span className="text-[11px] text-[#6B5C45]">
+                {chosenItems.length > 0
+                  ? `${chosenItems.length} ${copy.souq.selectedItems} · AED ${totalAed}`
+                  : copy.souq.tapToSelect}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {storeItems.map((item) => {
+                const isSelected = selectedItemSlugs.includes(item.slug);
+                return (
+                  <button
+                    key={item.slug}
+                    type="button"
+                    onClick={() => toggleItem(item.slug)}
+                    className={`text-start rounded-[22px] overflow-hidden transition active:scale-[0.98] ${
+                      isSelected ? 'glass-card-highlight ring-2 ring-[#D69B34]/60' : 'glass-panel'
+                    }`}
+                  >
+                    <div className="relative h-28">
+                      <img
+                        src={item.image_url}
+                        alt={lang === 'ar' ? item.name_ar : item.name_en}
+                        className="w-full h-full object-cover"
+                      />
+                      {isSelected && (
+                        <span className="absolute top-2 end-2 w-6 h-6 rounded-full bg-[#687939] text-white flex items-center justify-center shadow">
+                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-2.5">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-[12.5px] text-[#312615] leading-snug line-clamp-1">
+                            {lang === 'ar' ? item.name_ar : item.name_en}
+                          </h3>
+                          <p className="text-[10.5px] text-[#6B5C45] line-clamp-1 mt-0.5">
+                            {lang === 'ar' ? item.description_ar : item.description_en}
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-[#F5DBA0] border border-[#E5BF68] px-2 py-0.5 text-[10.5px] font-extrabold text-[#3E2E11]">
+                          AED {item.price_aed}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Olive-Sage WhatsApp Order CTA matching Page 15 */}
+          <div className="pt-1">
+            <a
+              id="souq-whatsapp-order-btn"
+              href={whatsappUrl(selectedStore.whatsapp_number, orderMessage)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="whatsapp-olive-pill w-full rounded-full py-3.5 px-5 text-[15px] font-bold flex items-center justify-center gap-2.5 transition active:scale-[0.98]"
+            >
+              <MessageCircle className="w-5 h-5" />
+              <span>
+                {copy.souq.chatWhatsappOrder}
+                {chosenItems.length > 0 ? ` · AED ${totalAed}` : ''}
+              </span>
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // STORE DIRECTORY SCREEN (Page 14 — Suggested Stores)
+  // =========================================================================
+  return (
+    <div className="pb-28">
+      <AtharBrandHeader subtitleMode="tagline" />
+
+      <div className="px-4 space-y-3.5">
+        {/* Search + Saved Star button matching Page 14 */}
+        <div className="flex items-center gap-2">
+          <div className="flex-1 glass-tile rounded-full px-3.5 py-2.5 flex items-center gap-2.5">
+            <Search className="w-4 h-4 text-[#7B694D]" />
+            <input
+              id="souq-search-input"
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={copy.souq.searchPlaceholder}
+              className="w-full bg-transparent text-[13px] text-[#352B1D] placeholder:text-[#86765C] focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setSavedDrawerOpen(true)}
+            className="glass-tile w-10 h-10 rounded-full flex items-center justify-center text-[#5A4B34] shrink-0 active:scale-95"
+            aria-label="Open saved stores"
+          >
+            <Star className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Heading + Category Pills matching Page 14 */}
+        <div>
+          <h1 className="text-[22px] font-bold text-[#312615]">{copy.souq.suggestedStores}</h1>
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar mt-2.5 pb-0.5">
+            {CATEGORIES.map((c) => {
+              const active = category === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setCategory(c.id)}
+                  className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                    active ? 'gold-pill font-bold' : 'glass-tile text-[#4D3F2A]'
+                  }`}
+                >
+                  {lang === 'ar' ? c.ar : c.en}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Store Cards matching Page 14 */}
+        <div className="space-y-3">
+          {stores.map((store) => (
+            <div
+              key={store.slug}
+              onClick={() => {
+                setSelectedStore(store);
+                setSelectedItemSlugs([]);
+              }}
+              className="glass-panel rounded-[24px] p-3 flex items-stretch gap-3 cursor-pointer transition hover:bg-white/60 active:scale-[0.99]"
+            >
+              <div className="flex-1 min-w-0 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <CategoryGlyph cat={store.category} />
+                    <h2 className="font-bold text-[15.5px] text-[#312615] leading-snug truncate">
+                      {lang === 'ar' ? store.name_ar : store.name_en}
+                    </h2>
+                  </div>
+                  <p className="text-[11.5px] text-[#5F503A] line-clamp-2 mt-1 leading-snug">
+                    {lang === 'ar' ? store.description_ar : store.description_en}
+                  </p>
+                </div>
+
+                <div className="space-y-1 mt-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#4F422D]">
+                    <Phone className="w-3.5 h-3.5 text-[#7A6B46]" />
+                    <span dir="ltr">{store.phone_number}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#4F422D]">
+                    <MessageCircle className="w-3.5 h-3.5 text-[#5D7531]" />
+                    <span dir="ltr">{store.whatsapp_number}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-bold text-[#382C19]">
+                      <Star className="w-3.5 h-3.5 fill-[#DF9F2C] text-[#DF9F2C]" />
+                      {store.rating.toFixed(1)}
+                      <span className="font-normal text-[#6C5D45]">
+                        ({store.review_count} {copy.souq.reviews})
+                      </span>
+                    </span>
+                    <CrowdPill status={store.crowd_status} lang={lang} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="w-[116px] rounded-[18px] overflow-hidden shrink-0 border border-white/75 shadow-sm relative">
+                <img
+                  src={store.image_url}
+                  alt={lang === 'ar' ? store.name_ar : store.name_en}
+                  className="w-full h-full object-cover"
+                />
+                <span className="absolute bottom-1.5 start-1.5 rounded-full bg-black/45 backdrop-blur-sm text-white text-[9.5px] font-semibold px-2 py-0.5">
+                  {lang === 'ar' ? store.town_ar : store.town}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
