@@ -51,6 +51,7 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
   const [tierFilter, setTierFilter] = useState<VehicleTier | 'all'>('all');
   const [showUtilities, setShowUtilities] = useState(true);
   const [activePin, setActivePin] = useState<SelectedPin | null>(null);
+  const [mapError, setMapError] = useState(false);
 
   const activePoi = useMemo(() => {
     if (!activePin || activePin.kind !== 'poi') return null;
@@ -71,48 +72,57 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
     return utilities.filter((u) => u.town === town);
   }, [utilities, town, showUtilities]);
 
-  // Initialize MapLibre GL with free keyless OpenStreetMap raster tiles
+  // Initialize MapLibre GL with free keyless OpenStreetMap raster tiles (with WebGL safety guard)
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: 'raster',
-            tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-            tileSize: 256,
-            attribution: '© OpenStreetMap contributors',
-          },
-        },
-        layers: [
-          {
-            id: 'osm-tiles',
-            type: 'raster',
-            source: 'osm',
-            minzoom: 0,
-            maxzoom: 19,
-            paint: {
-              'raster-saturation': -0.18,
-              'raster-brightness-min': 0.04,
-              'raster-contrast': -0.05,
+    let map: maplibregl.Map | null = null;
+    try {
+      map = new maplibregl.Map({
+        container: containerRef.current,
+        style: {
+          version: 8,
+          sources: {
+            osm: {
+              type: 'raster',
+              tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+              tileSize: 256,
+              attribution: '© OpenStreetMap contributors',
             },
           },
-        ],
-      },
-      center: [center.lng, center.lat],
-      zoom: center.zoom,
-      attributionControl: { compact: true },
-    });
+          layers: [
+            {
+              id: 'osm-tiles',
+              type: 'raster',
+              source: 'osm',
+              minzoom: 0,
+              maxzoom: 19,
+              paint: {
+                'raster-saturation': -0.18,
+                'raster-brightness-min': 0.04,
+                'raster-contrast': -0.05,
+              },
+            },
+          ],
+        },
+        center: [center.lng, center.lat],
+        zoom: center.zoom,
+        attributionControl: { compact: true },
+      });
 
-    mapRef.current = map;
+      map.on('error', () => {
+        // Keep map interactive even if an individual tile fails offline
+      });
+
+      mapRef.current = map;
+    } catch {
+      setMapError(true);
+    }
 
     return () => {
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
-      map.remove();
+      map?.remove();
       mapRef.current = null;
     };
   }, []);
@@ -283,6 +293,27 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
       {/* Rounded glass-framed MapLibre container matching Page 7 */}
       <div className={`relative w-full ${heightClass} rounded-[26px] overflow-hidden border-[1.5px] border-white/80 shadow-glass bg-[#E9DEC8]`}>
         <div ref={containerRef} className="w-full h-full" />
+        {mapError && (
+          <div className="absolute inset-0 z-10 p-4 pt-14 overflow-y-auto bg-[#EFE4D0]/95 flex flex-col gap-2">
+            <p className="text-[11px] font-semibold text-[#6A5A42]">
+              {lang === 'ar'
+                ? 'وضع الخريطة التفاعلية الخفيفة (اختر أي معلم للاتجاهات):'
+                : 'Lightweight map view (tap any pin for directions):'}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {townPois.slice(0, 10).map((poi) => (
+                <button
+                  key={poi.slug}
+                  type="button"
+                  onClick={() => setActivePin({ kind: 'poi', slug: poi.slug })}
+                  className="glass-tile rounded-full px-2.5 py-1 text-[11px] font-bold text-[#352B1D]"
+                >
+                  T{poi.vehicle_tier} · {lang === 'ar' ? poi.name_ar : poi.name_en}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Subtle warm sand vignette edge */}
         <div className="pointer-events-none absolute inset-0 rounded-[26px] ring-1 ring-inset ring-white/55" />
