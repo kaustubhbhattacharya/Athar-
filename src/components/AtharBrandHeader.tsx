@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Bookmark, ChevronDown, Globe, MapPin } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { TOWN_COORDS, UAE_TOWNS } from '../data/dataset';
 import { getCopy } from '../i18n/translations';
-import type { Town } from '../types/athar';
 
 interface AtharBrandHeaderProps {
   compact?: boolean;
@@ -44,16 +44,12 @@ export const AtharBrandHeader: React.FC<AtharBrandHeaderProps> = ({
   const copy = getCopy(lang);
   const [townOpen, setTownOpen] = useState(false);
 
-  const towns: { id: Town; labelEn: string; labelAr: string }[] = [
-    { id: 'Liwa', labelEn: 'Liwa', labelAr: 'ليوا' },
-    { id: 'Al Ain', labelEn: 'Al Ain', labelAr: 'العين' },
-  ];
-
-  const currentTownLabel = town === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
+  const currentMeta = TOWN_COORDS[town];
+  const currentTownLabel = lang === 'ar' ? currentMeta.label_ar : currentMeta.label_en;
 
   return (
     <header className="relative z-30 px-4 pt-3 pb-2">
-      {/* Top utility row: Town selector + Language RTL toggle + Saved drawer trigger */}
+      {/* Top utility row: 9-UAE-town selector + Language RTL toggle + Saved drawer trigger */}
       <div className="flex items-center justify-between gap-2 mb-1">
         {showTownPicker ? (
           <div className="relative">
@@ -62,17 +58,18 @@ export const AtharBrandHeader: React.FC<AtharBrandHeaderProps> = ({
               type="button"
               onClick={() => setTownOpen((o) => !o)}
               className="glass-tile flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-[#3C3120] transition active:scale-95"
-              aria-label="Select UAE town"
+              aria-label="Select UAE town or emirate"
             >
               <MapPin className="w-3.5 h-3.5 text-[#9C6E27]" />
               <span>{currentTownLabel}</span>
               <ChevronDown className="w-3.5 h-3.5 text-[#7A684C]" />
             </button>
             {townOpen && (
-              <div className="absolute start-0 mt-1.5 w-36 glass-panel rounded-2xl p-1.5 z-50">
-                {towns.map((t) => (
+              <div className="absolute start-0 mt-1.5 w-48 max-h-72 overflow-y-auto no-scrollbar glass-panel rounded-2xl p-1.5 z-50 shadow-xl">
+                {UAE_TOWNS.map((t) => (
                   <button
                     key={t.id}
+                    id={`town-option-${t.id.toLowerCase().replace(/\s+/g, '-')}`}
                     type="button"
                     onClick={() => {
                       setTown(t.id);
@@ -81,10 +78,10 @@ export const AtharBrandHeader: React.FC<AtharBrandHeaderProps> = ({
                     className={`w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold transition ${
                       town === t.id
                         ? 'gold-pill text-[#352A18]'
-                        : 'text-[#4B3E2A] hover:bg-white/40'
+                        : 'text-[#4B3E2A] hover:bg-white/45'
                     }`}
                   >
-                    <span>{lang === 'ar' ? t.labelAr : t.labelEn}</span>
+                    <span>{lang === 'ar' ? t.label_ar : t.label_en}</span>
                     {town === t.id && <span className="w-1.5 h-1.5 rounded-full bg-[#495428]" />}
                   </button>
                 ))}

@@ -247,8 +247,8 @@ export async function fetchLiveDesertWeather(town: Town): Promise<LiveTownWeathe
       dustAlert_ar = `نسيم نشط وانجراف خفيف للرمال على الكثبان (الرياح ${windKmh} كم/س، هبّات ${windGustsKmh} كم/س).`;
     }
 
-    // Dynamic Dark-Sky Stargazing Score (out of 10) using tonight's 8PM–11PM cloud cover + Bortle class
-    const bortleClass = town === 'Liwa' ? 2 : 3;
+    // Dynamic Dark-Sky Stargazing Score (out of 10) using tonight's 8PM–11PM cloud cover + town Bortle class
+    const bortleClass = TOWN_COORDS[town].bortleClass;
     const eveningIndices = times
       .slice(0, 24)
       .map((t, i) => ({ t, i }))
@@ -261,7 +261,7 @@ export async function fetchLiveDesertWeather(town: Town): Promise<LiveTownWeathe
           eveningIndices.length
         : skyCoverPct;
 
-    const baseScore = bortleClass === 2 ? 9.9 : 8.9;
+    const baseScore = Math.max(5.8, 10.7 - bortleClass * 0.55);
     const cloudPenalty = (avgNightCloud / 100) * 4.8;
     const humidityPenalty = humidityPct > 65 ? 0.7 : humidityPct > 50 ? 0.3 : 0;
     const visPenalty = visibilityKm < 6 ? 1.4 : 0;

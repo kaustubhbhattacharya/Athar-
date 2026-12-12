@@ -10,6 +10,7 @@ import { IMAGES, resolveImage } from '../data/images';
 import type {
   CrowdStatus,
   DesertUtility,
+  PlaceMetadata,
   Poi,
   SouqItem,
   SouqStore,
@@ -17,7 +18,7 @@ import type {
   TransitRoute,
 } from '../types/athar';
 
-const LIVE_CACHE_KEY = 'athar_live_bundle_v1';
+const LIVE_CACHE_KEY = 'athar_live_bundle_v2';
 const CROWD_OVERRIDE_KEY = 'athar_crowd_overrides_v1';
 
 export type DataSourceMode = 'supabase' | 'cache' | 'seed';
@@ -28,6 +29,7 @@ export interface AtharLiveBundle {
   stores: SouqStore[];
   items: SouqItem[];
   transit: TransitRoute[];
+  placeMetadata: PlaceMetadata[];
   source: DataSourceMode;
   syncedAt: number;
 }
@@ -152,6 +154,39 @@ function applyOverrides(bundle: AtharLiveBundle, overrides: CrowdOverrides): Ath
   };
 }
 
+function poisToMetadata(pois: Poi[]): PlaceMetadata[] {
+  return pois.map((p) => ({
+    osm_id: p.osm_id || null,
+    place_slug: p.slug,
+    name_en: p.name_en,
+    name_ar: p.name_ar,
+    town: p.town,
+    town_ar: p.town_ar,
+    category: p.category,
+    provenance_badge: p.provenance_badge,
+    provenance_note_en: p.provenance_note_en,
+    provenance_note_ar: p.provenance_note_ar,
+    vehicle_tier: p.vehicle_tier,
+    crowd_status: p.crowd_status,
+    step_free: p.step_free,
+    ramp_slope: p.ramp_slope,
+    ramp_slope_ar: p.ramp_slope_ar,
+    terrain_type: p.terrain_type,
+    terrain_type_ar: p.terrain_type_ar,
+    shaded_retreat: p.shaded_retreat,
+    accessibility_notes_en: p.accessibility_notes_en,
+    accessibility_notes_ar: p.accessibility_notes_ar,
+    lat: p.lat,
+    lng: p.lng,
+  }));
+}
+
+function mergeTransitWithRealUae(remote: TransitRoute[]): TransitRoute[] {
+  const seen = new Set(remote.map((r) => r.slug));
+  const extra = SEED_TRANSIT.filter((r) => !seen.has(r.slug));
+  return [...remote, ...extra];
+}
+
 export function getSeedBundle(): AtharLiveBundle {
   const overrides = loadCrowdOverrides();
   return applyOverrides(
@@ -161,6 +196,7 @@ export function getSeedBundle(): AtharLiveBundle {
       stores: SEED_STORES,
       items: SEED_ITEMS,
       transit: SEED_TRANSIT,
+      placeMetadata: poisToMetadata(SEED_POIS),
       source: 'seed',
       syncedAt: Date.now(),
     },
@@ -174,7 +210,18 @@ export function getCachedBundle(): AtharLiveBundle | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AtharLiveBundle;
     if (Array.isArray(parsed.pois) && parsed.pois.length > 0) {
-      return applyOverrides({ ...parsed, source: 'cache' }, loadCrowdOverrides());
+      return applyOverrides(
+        {
+          ...parsed,
+          transit: mergeTransitWithRealUae(parsed.transit || []),
+          placeMetadata:
+            Array.isArray(parsed.placeMetadata) && parsed.placeMetadata.length > 0
+              ? parsed.placeMetadata
+              : poisToMetadata(parsed.pois),
+          source: 'cache',
+        },
+        loadCrowdOverrides()
+      );
     }
   } catch {
     // ignore
@@ -234,6 +281,7 @@ export async function fetchAtharLiveData(): Promise<AtharLiveBundle> {
 
     const normalizedPois: Poi[] = rawPois.map((p) => ({
       ...p,
+      data_source: 'supabase',
       entry_fee_aed: Number(p.entry_fee_aed ?? 0),
       rating: p.rating != null ? Number(p.rating) : null,
       lat: Number(p.lat),
@@ -250,14 +298,16 @@ export async function fetchAtharLiveData(): Promise<AtharLiveBundle> {
       image_url: pickStoreImage(s.slug, s.category, s.image_url),
     }));
 
-    const normalizedTransit: TransitRoute[] = rawTransit.map((r) => ({
-      ...r,
-      price_aed: Number(r.price_aed ?? 0),
-      rating: r.rating != null ? Number(r.rating) : null,
-      lat: r.lat != null ? Number(r.lat) : null,
-      lng: r.lng != null ? Number(r.lng) : null,
-      image_url: pickTransitImage(r.slug, r.route_type, r.image_url),
-    }));
+    const normalizedTransit: TransitRoute[] = mergeTransitWithRealUae(
+      rawTransit.map((r) => ({
+        ...r,
+        price_aed: Number(r.price_aed ?? 0),
+        rating: r.rating != null ? Number(r.rating) : null,
+        lat: r.lat != null ? Number(r.lat) : null,
+        lng: r.lng != null ? Number(r.lng) : null,
+        image_url: pickTransitImage(r.slug, r.route_type, r.image_url),
+      }))
+    );
 
     const normalizedUtils: DesertUtility[] = rawUtils.map((u) => ({
       ...u,
@@ -271,6 +321,7 @@ export async function fetchAtharLiveData(): Promise<AtharLiveBundle> {
       stores: normalizedStores,
       items: normalizedItems,
       transit: normalizedTransit,
+      placeMetadata: poisToMetadata(normalizedPois),
       source: 'supabase',
       syncedAt: Date.now(),
     };
@@ -363,8 +414,9 @@ export async function queryGroundedGuideData(
       throw new Error('Guide live query fallback');
     }
 
-    const pois = (poisRes.data as Poi[]).map((p) => ({
+    const supaPois = (poisRes.data as Poi[]).map((p) => ({
       ...p,
+      data_source: 'supabase' as const,
       entry_fee_aed: Number(p.entry_fee_aed ?? 0),
       rating: p.rating != null ? Number(p.rating) : null,
       lat: Number(p.lat),
@@ -372,19 +424,38 @@ export async function queryGroundedGuideData(
       image_url: pickPoiImage(p.slug, p.category, p.image_url),
     }));
 
-    const transit = (transitRes.data as TransitRoute[]).map((r) => ({
+    const seenPoiSlugs = new Set(supaPois.map((p) => p.slug));
+    const mergedPois = [
+      ...supaPois,
+      ...fallback.pois.filter(
+        (p) =>
+          p.town === town &&
+          !seenPoiSlugs.has(p.slug) &&
+          (!options?.familyOnly || p.family_friendly) &&
+          (!options?.sedanOnly || p.vehicle_tier === 1) &&
+          (!options?.podOnly || p.step_free)
+      ),
+    ];
+
+    const supaTransit = (transitRes.data as TransitRoute[]).map((r) => ({
       ...r,
       price_aed: Number(r.price_aed ?? 0),
       rating: r.rating != null ? Number(r.rating) : null,
       image_url: pickTransitImage(r.slug, r.route_type, r.image_url),
     }));
 
+    const seenTransitSlugs = new Set(supaTransit.map((r) => r.slug));
+    const mergedTransit = [
+      ...supaTransit,
+      ...fallback.transit.filter((r) => r.town === town && !seenTransitSlugs.has(r.slug)),
+    ];
+
     return {
-      pois,
-      transit,
+      pois: mergedPois,
+      transit: mergedTransit,
       stores: fallback.stores.filter((s) => s.town === town),
       items: fallback.items,
-      source: 'supabase',
+      source: supaPois.length > 0 ? 'supabase' : fallback.source,
     };
   } catch {
     return {

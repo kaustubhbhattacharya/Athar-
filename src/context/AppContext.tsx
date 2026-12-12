@@ -1,13 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { TOWN_COORDS, UAE_TOWNS } from '../data/dataset';
 import { resolveImage } from '../data/images';
 import {
   fetchAtharLiveData,
   getCachedBundle,
   getSeedBundle,
+  loadCrowdOverrides,
   saveCrowdOverride,
   type AtharLiveBundle,
   type DataSourceMode,
 } from '../services/atharDataService';
+import {
+  fetchLiveUaeTownPlaces,
+  type UaeLivePlacesResult,
+} from '../services/uaePlacesService';
 import {
   fetchLiveDesertWeather,
   getInitialWeather,
@@ -34,10 +40,21 @@ const TOWN_KEY = 'athar_town_v1';
 const BOOKINGS_KEY = 'athar_bookings_v1';
 
 const CROWD_ORDER: CrowdStatus[] = ['Quiet', 'Moderate', 'Busy'];
+const VALID_TOWNS = new Set<string>(UAE_TOWNS.map((t) => t.id));
 
 function nextCrowdStatus(current: CrowdStatus): CrowdStatus {
   const idx = CROWD_ORDER.indexOf(current);
   return CROWD_ORDER[(idx + 1) % CROWD_ORDER.length];
+}
+
+function buildInitialWeatherMap(): Record<Town, LiveTownWeather> {
+  return UAE_TOWNS.reduce(
+    (acc, t) => {
+      acc[t.id] = getInitialWeather(t.id);
+      return acc;
+    },
+    {} as Record<Town, LiveTownWeather>
+  );
 }
 
 function buildInitialSaved(bundle: AtharLiveBundle): SavedItem[] {
@@ -156,7 +173,7 @@ interface AppContextValue {
   addBooking: (booking: TripBooking) => void;
   podOnly: boolean;
   setPodOnly: (v: boolean | ((prev: boolean) => boolean)) => void;
-  // Live Supabase + Offline-Fallback Data
+  // Layered Supabase + Live OpenStreetMap (Nominatim/Overpass) Data
   dataBundle: AtharLiveBundle;
   pois: Poi[];
   utilities: DesertUtility[];
@@ -164,6 +181,8 @@ interface AppContextValue {
   souqItems: SouqItem[];
   transitRoutes: TransitRoute[];
   dataSource: DataSourceMode;
+  isLoadingOsm: boolean;
+  osmLoadedCount: number;
   isOnline: boolean;
   refreshLiveData: () => Promise<void>;
   cyclePoiCrowdStatus: (slug: string) => void;
@@ -176,9 +195,12 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [dataBundle, setDataBundle] = useState<AtharLiveBundle>(
+  const [supabaseBundle, setSupabaseBundle] = useState<AtharLiveBundle>(
     () => getCachedBundle() || getSeedBundle()
   );
+  const [osmByTown, setOsmByTown] = useState<Partial<Record<Town, UaeLivePlacesResult>>>({});
+  const [isLoadingOsm, setIsLoadingOsm] = useState(false);
+  const [crowdOverrides, setCrowdOverrides] = useState(() => loadCrowdOverrides());
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -196,16 +218,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [town, setTownState] = useState<Town>(() => {
     try {
       const saved = localStorage.getItem(TOWN_KEY);
-      return saved === 'Al Ain' || saved === 'Liwa' ? saved : 'Liwa';
+      return saved && VALID_TOWNS.has(saved) ? (saved as Town) : 'Liwa';
     } catch {
       return 'Liwa';
     }
   });
 
-  const [weatherByTown, setWeatherByTown] = useState<Record<Town, LiveTownWeather>>(() => ({
-    Liwa: getInitialWeather('Liwa'),
-    'Al Ain': getInitialWeather('Al Ain'),
-  }));
+  const [weatherByTown, setWeatherByTown] = useState<Record<Town, LiveTownWeather>>(() =>
+    buildInitialWeatherMap()
+  );
 
   const [activeTab, setActiveTab] = useState<TabId>('explore');
   const [exploreView, setExploreView] = useState<ExploreSubView>('overview');
@@ -248,7 +269,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshLiveData = useCallback(async () => {
     const fresh = await fetchAtharLiveData();
-    setDataBundle(fresh);
+    setSupabaseBundle(fresh);
   }, []);
 
   const refreshWeather = useCallback(async (targetTown?: Town) => {
@@ -265,18 +286,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  // Initial sync with live Supabase + Open-Meteo API
+  // Initial sync with live Supabase + Open-Meteo for active town
   useEffect(() => {
     void refreshLiveData();
-    void refreshWeather();
-  }, [refreshLiveData, refreshWeather]);
+    void refreshWeather(town);
+  }, [refreshLiveData]);
+
+  // Dynamically fetch live Nominatim + Overpass UAE places whenever selected town changes
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingOsm(true);
+
+    void fetchLiveUaeTownPlaces(town, {
+      pois: supabaseBundle.pois,
+      utilities: supabaseBundle.utilities,
+      stores: supabaseBundle.stores,
+      stays: supabaseBundle.transit.filter((r) => r.route_type === 'Stay'),
+      placeMetadata: supabaseBundle.placeMetadata,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setOsmByTown((prev) => ({ ...prev, [town]: res }));
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingOsm(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [town, supabaseBundle.syncedAt]);
 
   // Listen to browser online/offline transitions
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
       void refreshLiveData();
-      void refreshWeather();
+      void refreshWeather(town);
     };
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
@@ -285,7 +331,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [refreshLiveData, refreshWeather]);
+  }, [refreshLiveData, refreshWeather, town]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -321,10 +367,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [bookings]);
 
+  // Layer existing Supabase records ON TOP of live Nominatim + Overpass OSM results
+  const dataBundle = useMemo<AtharLiveBundle>(() => {
+    const activeOsm = osmByTown[town];
+    const extraPois = activeOsm?.pois || [];
+    const extraUtils = activeOsm?.utilities || [];
+    const extraStores = activeOsm?.stores || [];
+    const extraItems = activeOsm?.storeItems || [];
+    const extraStays = activeOsm?.stays || [];
+
+    const mergedPois = [...supabaseBundle.pois, ...extraPois].map((p) => ({
+      ...p,
+      crowd_status: crowdOverrides.pois[p.slug] || p.crowd_status,
+    }));
+
+    const mergedStores = [...supabaseBundle.stores, ...extraStores].map((s) => ({
+      ...s,
+      crowd_status: crowdOverrides.stores[s.slug] || s.crowd_status,
+    }));
+
+    return {
+      ...supabaseBundle,
+      pois: mergedPois,
+      utilities: [...supabaseBundle.utilities, ...extraUtils],
+      stores: mergedStores,
+      items: [...supabaseBundle.items, ...extraItems],
+      transit: [...supabaseBundle.transit, ...extraStays],
+    };
+  }, [supabaseBundle, osmByTown, town, crowdOverrides]);
+
   const setLang = (l: Language) => setLangState(l);
   const toggleLang = () => setLangState((prev) => (prev === 'en' ? 'ar' : 'en'));
   const setTown = (t: Town) => {
     setTownState(t);
+    setSelectedPoiSlug(null);
+    setSelectedStoreSlug(null);
     void refreshWeather(t);
   };
 
@@ -347,37 +424,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  const cyclePoiCrowdStatus = useCallback((slug: string) => {
-    setDataBundle((prev) => {
-      const target = prev.pois.find((p) => p.slug === slug);
-      if (!target) return prev;
+  const cyclePoiCrowdStatus = useCallback(
+    (slug: string) => {
+      const target = dataBundle.pois.find((p) => p.slug === slug);
+      if (!target) return;
       const next = nextCrowdStatus(target.crowd_status);
-      saveCrowdOverride('pois', slug, next);
-      return {
-        ...prev,
-        pois: prev.pois.map((p) => (p.slug === slug ? { ...p, crowd_status: next } : p)),
-      };
-    });
-  }, []);
+      const updated = saveCrowdOverride('pois', slug, next);
+      setCrowdOverrides(updated);
+    },
+    [dataBundle.pois]
+  );
 
-  const cycleStoreCrowdStatus = useCallback((slug: string) => {
-    setDataBundle((prev) => {
-      const target = prev.stores.find((s) => s.slug === slug);
-      if (!target) return prev;
+  const cycleStoreCrowdStatus = useCallback(
+    (slug: string) => {
+      const target = dataBundle.stores.find((s) => s.slug === slug);
+      if (!target) return;
       const next = nextCrowdStatus(target.crowd_status);
-      saveCrowdOverride('stores', slug, next);
-      return {
-        ...prev,
-        stores: prev.stores.map((s) => (s.slug === slug ? { ...s, crowd_status: next } : s)),
-      };
-    });
-  }, []);
+      const updated = saveCrowdOverride('stores', slug, next);
+      setCrowdOverrides(updated);
+    },
+    [dataBundle.stores]
+  );
 
   const isSaved = (id: string) => savedItems.some((item) => item.id === id);
 
   const toggleSavePoi = (poi: Poi) => {
     const kind = poi.category === 'Food' || poi.category === 'Cafe' ? 'restaurant' : 'place';
     const id = `${kind}:${poi.slug}`;
+    const meta = TOWN_COORDS[poi.town];
     setSavedItems((prev) => {
       if (prev.some((item) => item.id === id)) {
         return prev.filter((item) => item.id !== id);
@@ -391,8 +465,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           title_ar: poi.name_ar,
           subtitle_en: poi.short_description_en,
           subtitle_ar: poi.short_description_ar,
-          location_en: `${poi.town}, Abu Dhabi`,
-          location_ar: `${poi.town_ar}، أبوظبي`,
+          location_en: `${poi.town}, ${meta?.emirate_en || 'UAE'}`,
+          location_ar: `${poi.town_ar}، ${meta?.emirate_ar || 'الإمارات'}`,
           image_url: resolveImage(poi.image_url),
           whatsapp_number: poi.whatsapp_number,
           lat: poi.lat,
@@ -406,6 +480,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const toggleSaveStore = (store: SouqStore) => {
     const id = `store:${store.slug}`;
+    const meta = TOWN_COORDS[store.town];
     setSavedItems((prev) => {
       if (prev.some((item) => item.id === id)) {
         return prev.filter((item) => item.id !== id);
@@ -419,8 +494,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           title_ar: store.name_ar,
           subtitle_en: store.description_en,
           subtitle_ar: store.description_ar,
-          location_en: `${store.town}, Abu Dhabi`,
-          location_ar: `${store.town_ar}، أبوظبي`,
+          location_en: `${store.town}, ${meta?.emirate_en || 'UAE'}`,
+          location_ar: `${store.town_ar}، ${meta?.emirate_ar || 'الإمارات'}`,
           image_url: resolveImage(store.image_url),
           whatsapp_number: store.whatsapp_number,
           lat: store.lat,
@@ -448,6 +523,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addBooking = (booking: TripBooking) => {
     setBookings((prev) => [booking, ...prev]);
   };
+
+  const osmLoadedCount = osmByTown[town]?.osmElementCount || 0;
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -486,6 +563,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       souqItems: dataBundle.items,
       transitRoutes: dataBundle.transit,
       dataSource: dataBundle.source,
+      isLoadingOsm,
+      osmLoadedCount,
       isOnline,
       refreshLiveData,
       cyclePoiCrowdStatus,
@@ -508,6 +587,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bookings,
       podOnly,
       dataBundle,
+      isLoadingOsm,
+      osmLoadedCount,
       isOnline,
       refreshLiveData,
       cyclePoiCrowdStatus,

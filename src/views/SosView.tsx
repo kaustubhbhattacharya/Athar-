@@ -577,13 +577,9 @@ export const SosView: React.FC = () => {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[#72634C]">{copy.sos.location}</span>
                 <span className="font-bold text-[#312615] truncate">
-                  {town === 'Liwa'
-                    ? lang === 'ar'
-                      ? 'ليوا، أبوظبي'
-                      : 'Liwa, Abu Dhabi'
-                    : lang === 'ar'
-                      ? 'العين، أبوظبي'
-                      : 'Al Ain, Abu Dhabi'}
+                  {lang === 'ar'
+                    ? `${townCoord.label_ar}، ${townCoord.emirate_ar}`
+                    : `${townCoord.label_en}, ${townCoord.emirate_en}`}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">

@@ -19,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { TOWN_COORDS, UAE_TOWNS } from '../data/dataset';
 import { IMAGES } from '../data/images';
 import { getCopy } from '../i18n/translations';
 import { AtharBrandHeader } from '../components/AtharBrandHeader';
@@ -295,20 +296,20 @@ export const TripsView: React.FC = () => {
             <div className="glass-panel rounded-[22px] p-2.5 mt-3 space-y-2">
               <button
                 type="button"
-                onClick={() => setTown(town === 'Liwa' ? 'Al Ain' : 'Liwa')}
+                onClick={() => {
+                  const idx = UAE_TOWNS.findIndex((t) => t.id === town);
+                  const next = UAE_TOWNS[(idx + 1) % UAE_TOWNS.length];
+                  setTown(next.id);
+                }}
                 className="w-full glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5 text-start"
               >
                 <MapPin className="w-4 h-4 text-[#8B6628] shrink-0" />
                 <div className="flex-1">
                   <div className="text-[10px] text-[#7A6A52]">{copy.trips.destination}</div>
                   <div className="text-[13.5px] font-bold text-[#312615]">
-                    {town === 'Liwa'
-                      ? lang === 'ar'
-                        ? 'مهرجان ليوا · واحة ليوا'
-                        : 'Liwa Festival · Liwa Oasis'
-                      : lang === 'ar'
-                        ? 'مدينة العين التراثية'
-                        : 'Al Ain Heritage Oasis'}
+                    {lang === 'ar'
+                      ? `${TOWN_COORDS[town].label_ar} · ${TOWN_COORDS[town].emirate_ar}`
+                      : `${TOWN_COORDS[town].label_en} · ${TOWN_COORDS[town].emirate_en}`}
                   </div>
                 </div>
                 <span className="text-[10px] font-bold text-[#8A6728] bg-white/70 rounded-full px-2 py-0.5">
@@ -398,13 +399,7 @@ export const TripsView: React.FC = () => {
               <div>
                 <h2 className="text-[19px] font-bold text-[#312615]">
                   {copy.trips.getTo}{' '}
-                  {town === 'Liwa'
-                    ? lang === 'ar'
-                      ? 'مهرجان ليوا'
-                      : 'Liwa Festival'
-                    : lang === 'ar'
-                      ? 'العين'
-                      : 'Al Ain'}
+                  {lang === 'ar' ? TOWN_COORDS[town].label_ar : TOWN_COORDS[town].label_en}
                 </h2>
                 <p className="text-[11.5px] font-semibold text-[#5E6D35]">{copy.trips.without4x4}</p>
               </div>
@@ -515,7 +510,8 @@ export const TripsView: React.FC = () => {
             <div className="flex items-center justify-between px-0.5">
               <div>
                 <h2 className="text-[20px] font-bold text-[#312615]">
-                  {copy.trips.staysIn} {town === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain'}
+                  {copy.trips.staysIn}{' '}
+                  {lang === 'ar' ? TOWN_COORDS[town].label_ar : TOWN_COORDS[town].label_en}
                 </h2>
                 <p className="text-[11px] text-[#6A5A42]">
                   {lang === 'ar' ? dateOptions[datesIdx].ar : dateOptions[datesIdx].en} ·{' '}

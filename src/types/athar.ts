@@ -1,14 +1,51 @@
 export type Language = 'en' | 'ar';
-export type Town = 'Liwa' | 'Al Ain';
+export type Town =
+  | 'Liwa'
+  | 'Al Ain'
+  | 'Abu Dhabi'
+  | 'Dubai'
+  | 'Sharjah'
+  | 'Fujairah'
+  | 'Ras Al Khaimah'
+  | 'Ajman'
+  | 'Umm Al Quwain';
 export type TabId = 'trips' | 'souq' | 'explore' | 'guide' | 'sos';
 export type ExploreSubView = 'overview' | 'places' | 'map' | 'heritage' | 'food' | 'live';
 export type ProvenanceBadge = 'Verified' | 'Private Farm Boundary' | 'Unconfirmed';
 export type CrowdStatus = 'Quiet' | 'Moderate' | 'Busy';
 export type VehicleTier = 1 | 2 | 3 | 4;
 
+export interface PlaceMetadata {
+  id?: string;
+  osm_id: string | null;
+  place_slug: string;
+  name_en: string;
+  name_ar: string;
+  town: Town;
+  town_ar: string;
+  category: string;
+  provenance_badge: ProvenanceBadge;
+  provenance_note_en: string | null;
+  provenance_note_ar: string | null;
+  vehicle_tier: VehicleTier;
+  crowd_status: CrowdStatus;
+  step_free: boolean;
+  ramp_slope: string;
+  ramp_slope_ar: string;
+  terrain_type: string;
+  terrain_type_ar: string;
+  shaded_retreat: boolean;
+  accessibility_notes_en: string | null;
+  accessibility_notes_ar: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
 export interface Poi {
   id?: string;
+  osm_id?: string | null;
   slug: string;
+  data_source?: 'supabase' | 'osm';
   name_en: string;
   name_ar: string;
   town: Town;

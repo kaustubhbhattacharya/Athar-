@@ -17,6 +17,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { TOWN_COORDS, UAE_TOWNS } from '../data/dataset';
 import { IMAGES } from '../data/images';
 import { getCopy } from '../i18n/translations';
 import {
@@ -61,8 +62,8 @@ function buildGroundedItinerary(
   opts?: { familyOnly?: boolean; extraFood?: boolean }
 ): { text: string; itinerary: ItineraryStop[]; transitPick: TransitRoute | null } {
   const q = prompt.toLowerCase();
-  const townName =
-    targetTown === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
+  const meta = TOWN_COORDS[targetTown];
+  const townName = lang === 'ar' ? meta.label_ar : meta.label_en;
 
   const townPois = grounded.pois;
   const foodPois = townPois.filter((p) => p.category === 'Food' || p.category === 'Cafe');
@@ -242,7 +243,8 @@ export const GuideView: React.FC = () => {
     dataBundle,
   } = useApp();
   const copy = getCopy(lang);
-  const townLabel = town === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
+  const currentMeta = TOWN_COORDS[town];
+  const townLabel = lang === 'ar' ? currentMeta.label_ar : currentMeta.label_en;
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -268,12 +270,10 @@ export const GuideView: React.FC = () => {
     setIsQuerying(true);
 
     const q = trimmed.toLowerCase();
-    const targetTown: Town =
-      q.includes('al ain') || q.includes('العين')
-        ? 'Al Ain'
-        : q.includes('liwa') || q.includes('ليوا')
-          ? 'Liwa'
-          : town;
+    const matchedTown = UAE_TOWNS.find(
+      (ut) => q.includes(ut.label_en.toLowerCase()) || q.includes(ut.label_ar)
+    );
+    const targetTown: Town = matchedTown ? matchedTown.id : town;
     const sedanOnly = q.includes('sedan') || q.includes('صالون') || Boolean(opts?.familyOnly);
     const podOnly = q.includes('wheelchair') || q.includes('pod') || q.includes('أصحاب الهمم');
 

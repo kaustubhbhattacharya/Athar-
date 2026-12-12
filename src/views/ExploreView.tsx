@@ -56,6 +56,8 @@ export const ExploreView: React.FC = () => {
     pois,
     weather,
     dataSource,
+    isLoadingOsm,
+    osmLoadedCount,
     cyclePoiCrowdStatus,
   } = useApp();
   const copy = getCopy(lang);
@@ -79,7 +81,15 @@ export const ExploreView: React.FC = () => {
     [weather.sunsetIso, weather.nextSunsetIso, nowMs]
   );
 
-  const townLabel = town === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
+  const townLabel = lang === 'ar' ? origin.label_ar : origin.label_en;
+  const heroImage =
+    town === 'Liwa'
+      ? IMAGES.dunes
+      : town === 'Dubai' || town === 'Abu Dhabi'
+        ? IMAGES.resort
+        : town === 'Sharjah'
+          ? IMAGES.palace
+          : IMAGES.fort;
 
   const townPois = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -287,7 +297,7 @@ export const ExploreView: React.FC = () => {
               {/* Scenic header photo */}
               <div className="relative h-40">
                 <img
-                  src={town === 'Liwa' ? IMAGES.dunes : IMAGES.fort}
+                  src={heroImage}
                   alt={townLabel}
                   className="w-full h-full object-cover"
                 />
@@ -297,17 +307,29 @@ export const ExploreView: React.FC = () => {
                 <div className="absolute top-3 start-3 glass-tile rounded-full px-2.5 py-1 text-[10px] font-bold text-[#3B301D] inline-flex items-center gap-1.5">
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${
-                      dataSource === 'supabase' ? 'bg-[#4E8A35]' : 'bg-[#D69628]'
+                      isLoadingOsm
+                        ? 'bg-[#D69628] animate-pulse'
+                        : dataSource === 'supabase'
+                          ? 'bg-[#4E8A35]'
+                          : 'bg-[#D69628]'
                     }`}
                   />
                   <span>
-                    {dataSource === 'supabase'
+                    {isLoadingOsm
                       ? lang === 'ar'
-                        ? 'بيانات حية · Supabase'
-                        : 'Live · Supabase'
-                      : lang === 'ar'
-                        ? 'محفوظ محلياً'
-                        : 'Offline Cached'}
+                        ? 'جارٍ جلب خريطة OSM...'
+                        : 'Syncing Live OSM...'
+                      : osmLoadedCount > 0
+                        ? lang === 'ar'
+                          ? `مباشر · Supabase + OSM`
+                          : `Live · Supabase + OSM`
+                        : dataSource === 'supabase'
+                          ? lang === 'ar'
+                            ? 'بيانات حية · Supabase'
+                            : 'Live · Supabase'
+                          : lang === 'ar'
+                            ? 'محفوظ محلياً'
+                            : 'Offline Cached'}
                   </span>
                 </div>
 
