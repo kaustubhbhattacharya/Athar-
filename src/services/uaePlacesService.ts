@@ -1,5 +1,6 @@
 import { haversineKm, TOWN_COORDS } from '../data/dataset';
 import { IMAGES } from '../data/images';
+import { EMIRATE_FALLBACKS } from '../data/uaeEmirateFallbacks';
 import type {
   DesertUtility,
   PlaceMetadata,
@@ -748,6 +749,34 @@ export async function fetchLiveUaeTownPlaces(
         bortle_class: townMeta.bortleClass,
         recommended_sunset_exit_mins: townMeta.isDesert ? 45 : 0,
         tags: ['osm-live', category.toLowerCase(), town.toLowerCase()],
+      });
+    }
+  }
+
+  // If Overpass is unreachable/offline/rate-limited, automatically populate verified emirate fallback records
+  const fallback = EMIRATE_FALLBACKS[town];
+  if (fallback) {
+    if (osmPois.length === 0) {
+      fallback.pois.forEach((p) => {
+        if (!existingPoiNames.has(normalizeName(p.name_en))) osmPois.push(p);
+      });
+    }
+    if (osmStores.length === 0) {
+      fallback.stores.forEach((s) => {
+        if (!existingStoreNames.has(normalizeName(s.name_en))) {
+          osmStores.push(s);
+          osmStoreItems.push(...createQuickMenuForOsmStore(s));
+        }
+      });
+    }
+    if (osmUtilities.length === 0) {
+      fallback.utilities.forEach((u) => {
+        if (!existingUtilNames.has(normalizeName(u.name_en))) osmUtilities.push(u);
+      });
+    }
+    if (osmStays.length === 0) {
+      fallback.stays.forEach((st) => {
+        if (!existingStayNames.has(normalizeName(st.title_en))) osmStays.push(st);
       });
     }
   }

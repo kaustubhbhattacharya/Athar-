@@ -100,7 +100,7 @@ export const SosView: React.FC = () => {
 
   // Update fallback coordinates when town switches if we don't have a live GPS fix
   useEffect(() => {
-    if (coords.source === 'town') {
+    if (coords.source !== 'gps') {
       setCoords({
         lat: townCoord.lat,
         lng: townCoord.lng,
