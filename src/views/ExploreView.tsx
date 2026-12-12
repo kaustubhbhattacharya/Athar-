@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Accessibility,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Calendar,
@@ -29,12 +30,14 @@ import {
   Wind,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { haversineKm, POIS, TOWN_COORDS, TOWN_WEATHER } from '../data/dataset';
+import { haversineKm, TOWN_COORDS } from '../data/dataset';
 import { IMAGES } from '../data/images';
 import { getCopy } from '../i18n/translations';
+import { computeSafeExitCountdown } from '../services/weatherService';
 import { AtharBrandHeader } from '../components/AtharBrandHeader';
 import { CrowdPill, PodPill, ProvenancePill, VehicleTierPill } from '../components/Badges';
 import { ExploreMap } from '../components/ExploreMap';
+import type { CrowdStatus } from '../types/athar';
 
 export const ExploreView: React.FC = () => {
   const {
@@ -50,53 +53,72 @@ export const ExploreView: React.FC = () => {
     askAthar,
     podOnly,
     setPodOnly,
+    pois,
+    weather,
+    dataSource,
+    cyclePoiCrowdStatus,
   } = useApp();
   const copy = getCopy(lang);
-  const weather = TOWN_WEATHER[town];
   const origin = TOWN_COORDS[town];
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [crowdFilter, setCrowdFilter] = useState<CrowdStatus | 'all'>('all');
   const [showAllNearby, setShowAllNearby] = useState(false);
   const [storyIdx, setStoryIdx] = useState(0);
   const [expandedStory, setExpandedStory] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Tick every second for the live Pre-Sunset Safe-Exit Countdown Timer
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const safeExit = useMemo(
+    () => computeSafeExitCountdown(weather.sunsetIso, weather.nextSunsetIso, nowMs),
+    [weather.sunsetIso, weather.nextSunsetIso, nowMs]
+  );
 
   const townLabel = town === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
 
   const townPois = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return POIS.filter((p) => {
-      if (p.town !== town) return false;
-      if (podOnly && !p.step_free) return false;
-      if (!q) return true;
-      return (
-        p.name_en.toLowerCase().includes(q) ||
-        p.name_ar.includes(q) ||
-        p.category.toLowerCase().includes(q) ||
-        p.short_description_en.toLowerCase().includes(q)
+    return pois
+      .filter((p) => {
+        if (p.town !== town) return false;
+        if (podOnly && !p.step_free) return false;
+        if (crowdFilter !== 'all' && p.crowd_status !== crowdFilter) return false;
+        if (!q) return true;
+        return (
+          p.name_en.toLowerCase().includes(q) ||
+          p.name_ar.includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          p.short_description_en.toLowerCase().includes(q)
+        );
+      })
+      .sort(
+        (a, b) =>
+          haversineKm(origin.lat, origin.lng, a.lat, a.lng) -
+          haversineKm(origin.lat, origin.lng, b.lat, b.lng)
       );
-    }).sort(
-      (a, b) =>
-        haversineKm(origin.lat, origin.lng, a.lat, a.lng) -
-        haversineKm(origin.lat, origin.lng, b.lat, b.lng)
-    );
-  }, [town, podOnly, searchQuery, origin.lat, origin.lng]);
+  }, [pois, town, podOnly, crowdFilter, searchQuery, origin.lat, origin.lng]);
 
   const heritageStories = useMemo(() => {
-    const list = POIS.filter((p) => p.town === town && p.is_heritage_story);
-    return list.length > 0 ? list : POIS.filter((p) => p.is_heritage_story);
-  }, [town]);
+    const list = pois.filter((p) => p.town === town && p.is_heritage_story);
+    return list.length > 0 ? list : pois.filter((p) => p.is_heritage_story);
+  }, [pois, town]);
 
   const foodSpots = useMemo(() => {
-    const townFood = POIS.filter((p) => p.town === town && (p.category === 'Food' || p.category === 'Cafe'));
+    const townFood = pois.filter((p) => p.town === town && (p.category === 'Food' || p.category === 'Cafe'));
     return townFood.length > 0
       ? townFood
-      : POIS.filter((p) => p.category === 'Food' || p.category === 'Cafe');
-  }, [town]);
+      : pois.filter((p) => p.category === 'Food' || p.category === 'Cafe');
+  }, [pois, town]);
 
   const happeningNow = useMemo(() => {
-    const live = POIS.filter((p) => p.town === town && p.is_happening_now);
-    return live.length > 0 ? live : POIS.filter((p) => p.is_happening_now);
-  }, [town]);
+    const live = pois.filter((p) => p.town === town && p.is_happening_now);
+    return live.length > 0 ? live : pois.filter((p) => p.is_happening_now);
+  }, [pois, town]);
 
   const quickActions: {
     id: string;
@@ -183,6 +205,17 @@ export const ExploreView: React.FC = () => {
 
   const currentStory = heritageStories[storyIdx % Math.max(1, heritageStories.length)];
 
+  const safeExitHeadline =
+    safeExit.status === 'exit_now'
+      ? lang === 'ar'
+        ? 'غادر الرمال الآن!'
+        : 'Exit Soft Sand Now'
+      : safeExit.status === 'after_sunset'
+        ? lang === 'ar'
+          ? 'بعد الغروب · طرق مرصوفة فقط'
+          : 'After Sunset · Paved Only'
+        : copy.explore.safeExitTitle;
+
   return (
     <div className="pb-28">
       <AtharBrandHeader subtitleMode="tagline" />
@@ -249,7 +282,7 @@ export const ExploreView: React.FC = () => {
         {/* ================================================================ */}
         {exploreView === 'overview' && (
           <div className="space-y-4">
-            {/* Hero Town Scenic Banner + Frosted Weather Panel (Page 4) */}
+            {/* Hero Town Scenic Banner + Frosted Live Open-Meteo Weather Panel (Page 4) */}
             <section className="relative rounded-[28px] overflow-hidden shadow-glass border border-white/75">
               {/* Scenic header photo */}
               <div className="relative h-40">
@@ -259,6 +292,25 @@ export const ExploreView: React.FC = () => {
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-b from-black/10 via-transparent to-[#F4EAD8]" />
+
+                {/* Subtle Live Sync Status Pill (top-start) */}
+                <div className="absolute top-3 start-3 glass-tile rounded-full px-2.5 py-1 text-[10px] font-bold text-[#3B301D] inline-flex items-center gap-1.5">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      dataSource === 'supabase' ? 'bg-[#4E8A35]' : 'bg-[#D69628]'
+                    }`}
+                  />
+                  <span>
+                    {dataSource === 'supabase'
+                      ? lang === 'ar'
+                        ? 'بيانات حية · Supabase'
+                        : 'Live · Supabase'
+                      : lang === 'ar'
+                        ? 'محفوظ محلياً'
+                        : 'Offline Cached'}
+                  </span>
+                </div>
+
                 {/* Town pin callout matching Page 4 */}
                 <div className="absolute top-12 end-5 flex flex-col items-center">
                   <div className="glass-panel rounded-full px-3 py-1 text-xs font-bold text-[#342919] flex items-center gap-1 shadow-md">
@@ -275,9 +327,16 @@ export const ExploreView: React.FC = () => {
 
                 <div className="flex items-start justify-between">
                   <div>
-                    <h1 className="text-[20px] font-bold text-[#322717]">
-                      {copy.explore.todayIn} {townLabel}
-                    </h1>
+                    <div className="flex items-center gap-2">
+                      <h1 className="text-[20px] font-bold text-[#322717]">
+                        {copy.explore.todayIn} {townLabel}
+                      </h1>
+                      {weather.isLive && (
+                        <span className="rounded-full bg-[#EDF3E4] border border-[#C3D2A5] px-2 py-0.5 text-[9.5px] font-bold text-[#3C5022]">
+                          {lang === 'ar' ? 'مباشر' : 'Open-Meteo'}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[48px] font-bold leading-none text-[#3C3825] mt-1 tracking-tight">
                       {weather.tempC}°
                     </div>
@@ -294,8 +353,21 @@ export const ExploreView: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Live Dust / Wind Alert Banner when desert gusts/dust detected */}
+                {(weather.dustAlert_en || weather.dustAlert_ar) && (
+                  <div
+                    id="weather-dust-alert"
+                    className="mt-3 rounded-[16px] bg-[#FBF0D9]/90 border border-[#DFB262] px-3 py-2 flex items-start gap-2 text-[11px] font-semibold text-[#7A4B0C]"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-[#C67B14] shrink-0 mt-0.5" />
+                    <span className="leading-snug">
+                      {lang === 'ar' ? weather.dustAlert_ar : weather.dustAlert_en}
+                    </span>
+                  </div>
+                )}
+
                 {/* 2x3 Weather Metric Glass Tiles (Page 4) */}
-                <div className="grid grid-cols-2 gap-2 mt-4">
+                <div className="grid grid-cols-2 gap-2 mt-3.5">
                   <div className="glass-tile rounded-[16px] px-3 py-2 flex items-center gap-2.5">
                     <Cloud className="w-4 h-4 text-[#6C5E44]" />
                     <div>
@@ -346,7 +418,7 @@ export const ExploreView: React.FC = () => {
                 <div className="glass-tile rounded-[18px] p-1.5 mt-3 grid grid-cols-6 gap-1">
                   {weather.hourly.map((h, idx) => (
                     <div
-                      key={h.label_en}
+                      key={`${h.label_en}-${idx}`}
                       className={`rounded-[14px] py-2 flex flex-col items-center gap-1 ${
                         idx === 0 ? 'bg-[#F5DCA0]/65 shadow-inner' : ''
                       }`}
@@ -362,7 +434,7 @@ export const ExploreView: React.FC = () => {
                   ))}
                 </div>
 
-                {/* Best time outdoors + Dark-Sky Stargazing & Safe-Exit Countdown (Feature 9) */}
+                {/* Best time outdoors + Live Dark-Sky Stargazing & Ticking Pre-Sunset Safe-Exit Countdown */}
                 <div className="mt-3 space-y-2">
                   <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[#473A26]">
                     <Calendar className="w-3.5 h-3.5 text-[#8A6728]" />
@@ -370,26 +442,42 @@ export const ExploreView: React.FC = () => {
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
-                    <div className="rounded-[15px] bg-[#2D2A3E]/90 text-[#F8EED8] px-3 py-2 flex items-center gap-2">
+                    <div
+                      id="stargazing-score-card"
+                      className="rounded-[15px] bg-[#2D2A3E]/90 text-[#F8EED8] px-3 py-2 flex items-center gap-2"
+                    >
                       <Sparkles className="w-4 h-4 text-[#F3C86A] shrink-0" />
                       <div className="min-w-0">
-                        <div className="text-[9.5px] uppercase tracking-wider text-[#D9C7A3]">
+                        <div className="text-[9.5px] uppercase tracking-wider text-[#D9C7A3] truncate">
                           {copy.explore.stargazingIndex}
                         </div>
                         <div className="text-xs font-bold truncate">
                           {weather.stargazingScore}/10 · Bortle {weather.bortleClass}
                         </div>
+                        <div className="text-[9.5px] text-[#D9C7A3] truncate">
+                          {lang === 'ar' ? weather.stargazingLabel_ar : weather.stargazingLabel_en}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="rounded-[15px] bg-[#F8E7D2]/90 border border-[#E2BE8D] text-[#5C3A14] px-3 py-2 flex items-center gap-2">
+                    <div
+                      id="safe-exit-countdown-card"
+                      className={`rounded-[15px] border px-3 py-2 flex items-center gap-2 ${
+                        safeExit.status === 'exit_now'
+                          ? 'bg-[#FBE2DA]/95 border-[#D8795B] text-[#7E2813]'
+                          : 'bg-[#F8E7D2]/90 border-[#E2BE8D] text-[#5C3A14]'
+                      }`}
+                    >
                       <Sunset className="w-4 h-4 text-[#C45E2C] shrink-0" />
                       <div className="min-w-0">
                         <div className="text-[9.5px] font-semibold text-[#8A5422] truncate">
-                          {copy.explore.safeExitTitle}
+                          {safeExitHeadline}
                         </div>
-                        <div className="text-xs font-bold">
-                          {weather.safeExitMinutesLeft}m · {weather.sunsetTime}
+                        <div className="text-xs font-extrabold tabular-nums truncate">
+                          {safeExit.formatted}
+                        </div>
+                        <div className="text-[9.5px] opacity-80 truncate">
+                          {lang === 'ar' ? `الغروب ${safeExit.sunsetLabel}` : `Sunset ${safeExit.sunsetLabel}`}
                         </div>
                       </div>
                     </div>
@@ -417,7 +505,7 @@ export const ExploreView: React.FC = () => {
               <ExploreMap heightClass="h-[295px]" />
             </section>
 
-            {/* Discover Nearby Horizontal Cards (Page 7) + Vertical Preview (Page 5) */}
+            {/* Discover Nearby Horizontal Cards (Page 7) with Live Provenance & Interactive Crowd Pills */}
             <section className="space-y-2.5">
               <div className="flex items-center justify-between px-0.5">
                 <h2 className="text-[19px] font-bold text-[#322717]">{copy.explore.discoverNearby}</h2>
@@ -440,7 +528,7 @@ export const ExploreView: React.FC = () => {
                     <div
                       key={poi.slug}
                       onClick={() => setSelectedPoi(poi)}
-                      className="shrink-0 w-[205px] glass-panel rounded-[22px] overflow-hidden cursor-pointer transition active:scale-[0.98]"
+                      className="shrink-0 w-[216px] glass-panel rounded-[22px] overflow-hidden cursor-pointer transition active:scale-[0.98]"
                     >
                       <div className="relative h-28">
                         <img
@@ -467,15 +555,19 @@ export const ExploreView: React.FC = () => {
                           <VehicleTierPill tier={poi.vehicle_tier} lang={lang} />
                         </div>
                       </div>
-                      <div className="p-2.5">
+                      <div className="p-2.5 space-y-1.5">
                         <h3 className="font-bold text-[13.5px] text-[#312616] truncate">
                           {lang === 'ar' ? poi.name_ar : poi.name_en}
                         </h3>
-                        <p className="text-[11px] text-[#6B5C45] truncate mt-0.5">
-                          {lang === 'ar' ? poi.category_ar : poi.category} ·{' '}
-                          {lang === 'ar' ? poi.provenance_badge : poi.provenance_badge}
-                        </p>
-                        <div className="flex items-center justify-between mt-1.5 text-[11px] font-semibold text-[#5C4D36]">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <ProvenancePill badge={poi.provenance_badge} lang={lang} />
+                          <CrowdPill
+                            status={poi.crowd_status}
+                            lang={lang}
+                            onToggle={() => cyclePoiCrowdStatus(poi.slug)}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between pt-0.5 text-[11px] font-semibold text-[#5C4D36]">
                           <span className="inline-flex items-center gap-1">
                             <MapPin className="w-3 h-3 text-[#9B6F26]" />
                             {dist.toFixed(1)} km
@@ -496,7 +588,7 @@ export const ExploreView: React.FC = () => {
         {/* ================================================================ */}
         {exploreView === 'places' && (
           <section className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h1 className="text-[22px] font-bold text-[#322717]">{copy.explore.discoverNearby}</h1>
               <button
                 type="button"
@@ -510,15 +602,34 @@ export const ExploreView: React.FC = () => {
               </button>
             </div>
 
+            {/* Interactive Crowd Filter Strip */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {(['all', 'Quiet', 'Moderate', 'Busy'] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => setCrowdFilter(status)}
+                  className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                    crowdFilter === status ? 'gold-pill font-bold' : 'glass-tile text-[#4D3F2A]'
+                  }`}
+                >
+                  {status === 'all'
+                    ? lang === 'ar'
+                      ? 'كل الأوقات'
+                      : 'All Crowd Levels'
+                    : copy.badges[status]}
+                </button>
+              ))}
+            </div>
+
             <div className="space-y-2.5">
               {(showAllNearby ? townPois : townPois.slice(0, 6)).map((poi, idx) => {
                 const dist = Math.max(0.8, haversineKm(origin.lat, origin.lng, poi.lat, poi.lng));
                 return (
-                  <button
+                  <div
                     key={poi.slug}
-                    type="button"
                     onClick={() => setSelectedPoi(poi)}
-                    className={`w-full text-start rounded-[22px] p-2.5 flex items-center gap-3 transition active:scale-[0.99] ${
+                    className={`w-full text-start rounded-[22px] p-2.5 flex items-center gap-3 cursor-pointer transition active:scale-[0.99] ${
                       idx === 1 ? 'glass-card-highlight' : 'glass-panel'
                     }`}
                   >
@@ -534,22 +645,25 @@ export const ExploreView: React.FC = () => {
                           <MapPin className="w-3 h-3 text-[#9B6E24]" />
                           {dist.toFixed(1)} km
                         </span>
-                        <span className="glass-tile rounded-full px-2 py-0.5 text-[10.5px] font-semibold text-[#4B3D28]">
-                          {lang === 'ar' ? poi.category_ar : poi.category}
-                        </span>
+                        <ProvenancePill badge={poi.provenance_badge} lang={lang} />
+                        <CrowdPill
+                          status={poi.crowd_status}
+                          lang={lang}
+                          onToggle={() => cyclePoiCrowdStatus(poi.slug)}
+                        />
                         <VehicleTierPill tier={poi.vehicle_tier} lang={lang} />
                         {poi.step_free && <PodPill lang={lang} />}
                       </div>
                     </div>
 
-                    <div className="w-[108px] h-[82px] rounded-[16px] overflow-hidden shrink-0 shadow-sm border border-white/70">
+                    <div className="w-[104px] h-[84px] rounded-[16px] overflow-hidden shrink-0 shadow-sm border border-white/70">
                       <img
                         src={poi.image_url}
                         alt={lang === 'ar' ? poi.name_ar : poi.name_en}
                         className="w-full h-full object-cover"
                       />
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -799,7 +913,11 @@ export const ExploreView: React.FC = () => {
                       <span className="w-6 h-6 rounded-full bg-[#F4DCA1] text-[#5B4112] text-xs font-extrabold flex items-center justify-center">
                         {idx + 1}
                       </span>
-                      <CrowdPill status={act.crowd_status} lang={lang} />
+                      <CrowdPill
+                        status={act.crowd_status}
+                        lang={lang}
+                        onToggle={() => cyclePoiCrowdStatus(act.slug)}
+                      />
                     </div>
 
                     <div className="flex gap-3 items-start">

@@ -19,7 +19,6 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { TRANSIT_ROUTES } from '../data/dataset';
 import { IMAGES } from '../data/images';
 import { getCopy } from '../i18n/translations';
 import { AtharBrandHeader } from '../components/AtharBrandHeader';
@@ -63,7 +62,7 @@ function DeterministicQr({ code }: { code: string }) {
 }
 
 export const TripsView: React.FC = () => {
-  const { lang, isRtl, town, setTown, bookings, addBooking, askAthar } = useApp();
+  const { lang, isRtl, town, setTown, bookings, addBooking, askAthar, transitRoutes } = useApp();
   const copy = getCopy(lang);
 
   const [mode, setMode] = useState<'travel' | 'stay'>('travel');
@@ -82,16 +81,16 @@ export const TripsView: React.FC = () => {
   ];
 
   const travelOptions = useMemo(
-    () => TRANSIT_ROUTES.filter((r) => r.town === town && r.route_type !== 'Stay'),
-    [town]
+    () => transitRoutes.filter((r) => r.town === town && r.route_type !== 'Stay'),
+    [transitRoutes, town]
   );
 
   const stayOptions = useMemo(
     () =>
-      TRANSIT_ROUTES.filter(
+      transitRoutes.filter(
         (r) => r.town === town && r.route_type === 'Stay' && (!familyFilter || r.family_friendly)
       ),
-    [town, familyFilter]
+    [transitRoutes, town, familyFilter]
   );
 
   const totalTravellers = adults + children;

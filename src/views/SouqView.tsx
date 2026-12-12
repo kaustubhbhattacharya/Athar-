@@ -13,7 +13,7 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { SOUQ_ITEMS, SOUQ_STORES, whatsappUrl } from '../data/dataset';
+import { whatsappUrl } from '../data/dataset';
 import { getCopy } from '../i18n/translations';
 import { AtharBrandHeader, AtharDuneMark } from '../components/AtharBrandHeader';
 import { CrowdPill, ProvenancePill } from '../components/Badges';
@@ -53,6 +53,9 @@ export const SouqView: React.FC = () => {
     isSaved,
     toggleSaveStore,
     setSavedDrawerOpen,
+    stores: allStores,
+    souqItems,
+    cycleStoreCrowdStatus,
   } = useApp();
   const copy = getCopy(lang);
 
@@ -63,7 +66,7 @@ export const SouqView: React.FC = () => {
   const stores = useMemo(() => {
     const q = query.trim().toLowerCase();
     // Show current town stores first, then other UAE town stores so Souq is always rich
-    return [...SOUQ_STORES]
+    return [...allStores]
       .sort((a, b) => (a.town === town ? -1 : 1) - (b.town === town ? -1 : 1))
       .filter((s) => {
         if (category !== 'All' && s.category !== category) return false;
@@ -75,13 +78,13 @@ export const SouqView: React.FC = () => {
           s.category.toLowerCase().includes(q)
         );
       });
-  }, [town, category, query]);
+  }, [allStores, town, category, query]);
 
   // =========================================================================
   // STORE DETAIL SCREEN (Page 15 — Menu + Chat on WhatsApp to order)
   // =========================================================================
   if (selectedStore) {
-    const storeItems = SOUQ_ITEMS.filter((i) => i.store_slug === selectedStore.slug);
+    const storeItems = souqItems.filter((i) => i.store_slug === selectedStore.slug);
     const saved = isSaved(`store:${selectedStore.slug}`);
 
     const toggleItem = (slug: string) => {
@@ -179,7 +182,11 @@ export const SouqView: React.FC = () => {
                 <strong className="text-[#4F6B28]">{copy.souq.open}</strong>{' '}
                 {lang === 'ar' ? selectedStore.hours_ar : selectedStore.hours}
               </span>
-              <CrowdPill status={selectedStore.crowd_status} lang={lang} />
+              <CrowdPill
+                status={selectedStore.crowd_status}
+                lang={lang}
+                onToggle={() => cycleStoreCrowdStatus(selectedStore.slug)}
+              />
               <ProvenancePill badge={selectedStore.provenance_badge} lang={lang} />
             </div>
 
@@ -202,12 +209,13 @@ export const SouqView: React.FC = () => {
             <div className="grid grid-cols-2 gap-2.5">
               {storeItems.map((item) => {
                 const isSelected = selectedItemSlugs.includes(item.slug);
+                const itemWaText =
+                  lang === 'ar' ? item.whatsapp_order_text_ar : item.whatsapp_order_text_en;
                 return (
-                  <button
+                  <div
                     key={item.slug}
-                    type="button"
                     onClick={() => toggleItem(item.slug)}
-                    className={`text-start rounded-[22px] overflow-hidden transition active:scale-[0.98] ${
+                    className={`text-start rounded-[22px] overflow-hidden cursor-pointer transition active:scale-[0.98] ${
                       isSelected ? 'glass-card-highlight ring-2 ring-[#D69B34]/60' : 'glass-panel'
                     }`}
                   >
@@ -222,6 +230,17 @@ export const SouqView: React.FC = () => {
                           <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                         </span>
                       )}
+                      <a
+                        href={whatsappUrl(selectedStore.whatsapp_number, itemWaText)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        title={lang === 'ar' ? 'اطلب هذا الصنف عبر واتساب' : 'Quick-order this item on WhatsApp'}
+                        className="absolute bottom-2 end-2 w-7 h-7 rounded-full bg-[#687939]/92 text-white flex items-center justify-center shadow border border-white/70 hover:brightness-110"
+                        aria-label={`Order ${item.name_en} on WhatsApp`}
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                      </a>
                     </div>
                     <div className="p-2.5">
                       <div className="flex items-start justify-between gap-1.5">
@@ -238,7 +257,7 @@ export const SouqView: React.FC = () => {
                         </span>
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -359,7 +378,11 @@ export const SouqView: React.FC = () => {
                         ({store.review_count} {copy.souq.reviews})
                       </span>
                     </span>
-                    <CrowdPill status={store.crowd_status} lang={lang} />
+                    <CrowdPill
+                      status={store.crowd_status}
+                      lang={lang}
+                      onToggle={() => cycleStoreCrowdStatus(store.slug)}
+                    />
                   </div>
                 </div>
               </div>

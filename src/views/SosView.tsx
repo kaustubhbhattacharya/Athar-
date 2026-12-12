@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   Check,
@@ -17,44 +17,78 @@ import {
   Shield,
   Siren,
   Users,
+  WifiOff,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import {
-  DESERT_UTILITIES,
-  googleMapsUrl,
-  haversineKm,
-  POIS,
-  TOWN_COORDS,
-} from '../data/dataset';
+import { googleMapsUrl, haversineKm, TOWN_COORDS } from '../data/dataset';
 import { IMAGES } from '../data/images';
 import { getCopy } from '../i18n/translations';
 import { AtharBrandHeader } from '../components/AtharBrandHeader';
+import type { DesertUtility } from '../types/athar';
 
-const GPS_CACHE_KEY = 'athar_last_gps_v1';
+const SOS_OFFLINE_SNAPSHOT_KEY = 'athar_offline_sos_snapshot_v1';
 
 interface Coords {
   lat: number;
   lng: number;
+  accuracy?: number;
   source: 'gps' | 'cached' | 'town';
   updatedAt: number;
 }
 
+interface CachedUtilityRef {
+  name_en: string;
+  name_ar: string;
+  phone_number: string;
+  emergency_number: string | null;
+  lat: number;
+  lng: number;
+  distKm: number;
+}
+
+interface OfflineSosSnapshot {
+  coords: Coords;
+  nearestLandmark: { name_en: string; name_ar: string; distKm: number } | null;
+  nearestSeha: CachedUtilityRef | null;
+  nearestAdnoc: CachedUtilityRef | null;
+  cachedAt: number;
+}
+
+function readOfflineSnapshot(): OfflineSosSnapshot | null {
+  try {
+    const raw = localStorage.getItem(SOS_OFFLINE_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as OfflineSosSnapshot;
+    if (typeof parsed?.coords?.lat === 'number' && typeof parsed?.coords?.lng === 'number') {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeOfflineSnapshot(snapshot: OfflineSosSnapshot) {
+  try {
+    localStorage.setItem(SOS_OFFLINE_SNAPSHOT_KEY, JSON.stringify(snapshot));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export const SosView: React.FC = () => {
-  const { lang, town } = useApp();
+  const { lang, town, pois, utilities, isOnline } = useApp();
   const copy = getCopy(lang);
   const townCoord = TOWN_COORDS[town];
 
+  const [cachedSnapshot, setCachedSnapshot] = useState<OfflineSosSnapshot | null>(() =>
+    readOfflineSnapshot()
+  );
+
   const [coords, setCoords] = useState<Coords>(() => {
-    try {
-      const raw = localStorage.getItem(GPS_CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (typeof parsed?.lat === 'number' && typeof parsed?.lng === 'number') {
-          return { ...parsed, source: 'cached' };
-        }
-      }
-    } catch {
-      // ignore
+    const snap = readOfflineSnapshot();
+    if (snap?.coords) {
+      return { ...snap.coords, source: 'cached' };
     }
     return {
       lat: townCoord.lat,
@@ -74,35 +108,132 @@ export const SosView: React.FC = () => {
         updatedAt: Date.now(),
       });
     }
-  }, [town, townCoord.lat, townCoord.lng]);
+  }, [town, townCoord.lat, townCoord.lng, coords.source]);
 
-  const requestGps = () => {
-    if (!('geolocation' in navigator)) return;
+  const requestGps = useCallback(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const next: Coords = {
+        setCoords({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy),
           source: 'gps',
           updatedAt: Date.now(),
-        };
-        setCoords(next);
-        try {
-          localStorage.setItem(GPS_CACHE_KEY, JSON.stringify(next));
-        } catch {
-          // ignore
-        }
+        });
       },
       () => {
         // Keep cached or town coordinates seamlessly for offline desert resilience
       },
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
     );
-  };
+  }, []);
 
   useEffect(() => {
     requestGps();
-  }, []);
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        setCoords({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy),
+          source: 'gps',
+          updatedAt: Date.now(),
+        });
+      },
+      () => {
+        // Gracefully ignore permission denial / offline GPS unavailability
+      },
+      { enableHighAccuracy: true, maximumAge: 30000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [requestGps]);
+
+  // Nearest landmark from verified POIs
+  const nearestLandmark = useMemo(() => {
+    const townPois = pois.filter((p) => p.town === town);
+    const list = townPois.length > 0 ? townPois : pois;
+    if (list.length === 0) return cachedSnapshot?.nearestLandmark || null;
+    const sorted = [...list].sort(
+      (a, b) =>
+        haversineKm(coords.lat, coords.lng, a.lat, a.lng) -
+        haversineKm(coords.lat, coords.lng, b.lat, b.lng)
+    );
+    const best = sorted[0];
+    return {
+      name_en: best.name_en,
+      name_ar: best.name_ar,
+      distKm: Math.max(0.2, haversineKm(coords.lat, coords.lng, best.lat, best.lng)),
+    };
+  }, [pois, coords.lat, coords.lng, town, cachedSnapshot]);
+
+  // Compute nearest SEHA Hospital & nearest ADNOC Station across live/cached utilities
+  const { nearestSeha, nearestAdnoc, nearbyHelp } = useMemo(() => {
+    const townUtils = utilities.filter((u) => u.town === town);
+    const pool = townUtils.length > 0 ? townUtils : utilities;
+
+    const findNearestByType = (type: DesertUtility['utility_type']): CachedUtilityRef | null => {
+      const matches = pool.filter((u) => u.utility_type === type);
+      if (matches.length === 0) return null;
+      const best = [...matches].sort(
+        (a, b) =>
+          haversineKm(coords.lat, coords.lng, a.lat, a.lng) -
+          haversineKm(coords.lat, coords.lng, b.lat, b.lng)
+      )[0];
+      return {
+        name_en: best.name_en,
+        name_ar: best.name_ar,
+        phone_number: best.phone_number,
+        emergency_number: best.emergency_number,
+        lat: best.lat,
+        lng: best.lng,
+        distKm: Math.max(0.5, haversineKm(coords.lat, coords.lng, best.lat, best.lng)),
+      };
+    };
+
+    const seha = findNearestByType('SEHA Hospital') || cachedSnapshot?.nearestSeha || null;
+    const adnoc = findNearestByType('ADNOC Fuel') || cachedSnapshot?.nearestAdnoc || null;
+
+    const prioritized = [...pool].sort((a, b) => {
+      const rank = (t: string) =>
+        t === 'SEHA Hospital'
+          ? 0
+          : t === 'ADNOC Fuel'
+            ? 1
+            : t === 'Police Station'
+              ? 2
+              : t === 'Civil Defence'
+                ? 3
+                : 4;
+      if (rank(a.utility_type) !== rank(b.utility_type)) {
+        return rank(a.utility_type) - rank(b.utility_type);
+      }
+      return (
+        haversineKm(coords.lat, coords.lng, a.lat, a.lng) -
+        haversineKm(coords.lat, coords.lng, b.lat, b.lng)
+      );
+    });
+
+    return {
+      nearestSeha: seha,
+      nearestAdnoc: adnoc,
+      nearbyHelp: prioritized.slice(0, 4),
+    };
+  }, [utilities, coords.lat, coords.lng, town, cachedSnapshot]);
+
+  // Persist complete Offline SOS Recovery Snapshot (coords + nearest SEHA + nearest ADNOC + landmark) to localStorage
+  useEffect(() => {
+    const snap: OfflineSosSnapshot = {
+      coords,
+      nearestLandmark,
+      nearestSeha,
+      nearestAdnoc,
+      cachedAt: Date.now(),
+    };
+    writeOfflineSnapshot(snap);
+    setCachedSnapshot(snap);
+  }, [coords, nearestLandmark?.name_en, nearestSeha?.name_en, nearestAdnoc?.name_en]);
 
   // Hold-for-3-seconds SOS Orb logic (Page 10 -> Page 11)
   const [holdProgress, setHoldProgress] = useState(0);
@@ -146,57 +277,29 @@ export const SosView: React.FC = () => {
     return () => window.clearInterval(id);
   }, [sendingMode]);
 
-  // Nearest landmark from verified POIs
-  const nearestLandmark = useMemo(() => {
-    const townPois = POIS.filter((p) => p.town === town);
-    const list = townPois.length > 0 ? townPois : POIS;
-    return [...list].sort(
-      (a, b) =>
-        haversineKm(coords.lat, coords.lng, a.lat, a.lng) -
-        haversineKm(coords.lat, coords.lng, b.lat, b.lng)
-    )[0];
-  }, [coords.lat, coords.lng, town]);
-
-  // Nearest emergency utilities (SEHA Hospital, Police, Civil Defence, ADNOC)
-  const nearbyHelp = useMemo(() => {
-    const townUtils = DESERT_UTILITIES.filter((u) => u.town === town);
-    const prioritized = [...townUtils].sort((a, b) => {
-      const rank = (t: string) =>
-        t === 'SEHA Hospital'
-          ? 0
-          : t === 'Police Station'
-            ? 1
-            : t === 'Civil Defence'
-              ? 2
-              : t === 'ADNOC Fuel'
-                ? 3
-                : 4;
-      if (rank(a.utility_type) !== rank(b.utility_type)) {
-        return rank(a.utility_type) - rank(b.utility_type);
-      }
-      return (
-        haversineKm(coords.lat, coords.lng, a.lat, a.lng) -
-        haversineKm(coords.lat, coords.lng, b.lat, b.lng)
-      );
-    });
-    return prioritized.slice(0, 4);
-  }, [coords.lat, coords.lng, town]);
-
-  const nearestHospital = nearbyHelp.find((u) => u.utility_type === 'SEHA Hospital') || nearbyHelp[0];
-
   const coordString = `${coords.lat.toFixed(4)} N, ${coords.lng.toFixed(4)} E`;
   const whatsappSosText =
     lang === 'ar'
-      ? `🚨 نداء طوارئ عبر تطبيق أثر (Athar SOS)\nموقعي المباشر: ${coordString}\nأقرب معلم: ${nearestLandmark?.name_ar}\nأقرب مستشفى صحة: ${nearestHospital?.name_ar}\nرابط الخريطة: ${googleMapsUrl(coords.lat, coords.lng)}`
-      : `🚨 ATHAR DESERT SOS EMERGENCY\nMy live GPS: ${coordString}\nNearest landmark: ${nearestLandmark?.name_en}\nNearest SEHA help: ${nearestHospital?.name_en}\nMap pin: ${googleMapsUrl(coords.lat, coords.lng)}`;
+      ? `🚨 نداء طوارئ عبر تطبيق أثر (Athar SOS)\nموقعي المباشر: ${coordString}\nأقرب معلم: ${
+          nearestLandmark?.name_ar || town
+        }\nأقرب مستشفى صحة: ${nearestSeha?.name_ar || 'مستشفى صحة'} (${
+          nearestSeha ? `${nearestSeha.distKm.toFixed(1)} كم` : ''
+        })\nأقرب محطة أدنوك: ${nearestAdnoc?.name_ar || 'محطة أدنوك'} (${
+          nearestAdnoc ? `${nearestAdnoc.distKm.toFixed(1)} كم` : ''
+        })\nرابط الخريطة: ${googleMapsUrl(coords.lat, coords.lng)}`
+      : `🚨 ATHAR DESERT SOS EMERGENCY\nMy GPS: ${coordString}\nNearest landmark: ${
+          nearestLandmark?.name_en || town
+        }\nNearest SEHA Hospital: ${nearestSeha?.name_en || 'SEHA Hospital'} (${
+          nearestSeha ? `${nearestSeha.distKm.toFixed(1)} km` : ''
+        })\nNearest ADNOC Station: ${nearestAdnoc?.name_en || 'ADNOC'} (${
+          nearestAdnoc ? `${nearestAdnoc.distKm.toFixed(1)} km` : ''
+        })\nGoogle Maps pin: ${googleMapsUrl(coords.lat, coords.lng)}`;
 
   const whatsappSosHref = `https://wa.me/?text=${encodeURIComponent(whatsappSosText)}`;
 
   const handleCopyCoords = async () => {
     try {
-      await navigator.clipboard.writeText(
-        `${coordString} (${googleMapsUrl(coords.lat, coords.lng)})`
-      );
+      await navigator.clipboard.writeText(whatsappSosText);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -217,7 +320,6 @@ export const SosView: React.FC = () => {
 
     return (
       <div className="pb-28 min-h-[calc(100dvh-20px)] relative overflow-hidden">
-        {/* Sunlit Fort background matching Page 11 */}
         <div className="absolute inset-x-0 top-0 h-72 pointer-events-none">
           <img
             src={IMAGES.fort}
@@ -234,7 +336,6 @@ export const SosView: React.FC = () => {
 
         <div className="relative z-10 px-4 pt-4">
           <div className="glass-panel rounded-[30px] p-5 text-center space-y-4">
-            {/* Circular terracotta countdown ring matching Page 11 */}
             <div className="relative w-32 h-32 mx-auto flex items-center justify-center">
               <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
                 <circle
@@ -277,7 +378,6 @@ export const SosView: React.FC = () => {
               </p>
             </div>
 
-            {/* 3 Live Status Rows matching Page 11 */}
             <div className="space-y-2 text-start">
               {[
                 { icon: MapPin, label: copy.sos.step1, done: step1Done },
@@ -306,7 +406,6 @@ export const SosView: React.FC = () => {
               })}
             </div>
 
-            {/* Call 999 + WhatsApp SOS Pin + Cancel */}
             <div className="space-y-2.5 pt-1">
               <a
                 href="tel:999"
@@ -342,14 +441,13 @@ export const SosView: React.FC = () => {
   }
 
   // =========================================================================
-  // SOS HOME SCREEN (Page 10)
+  // SOS HOME SCREEN (Page 10 — Offline-Resilient Recovery Card)
   // =========================================================================
   const holdCircumference = 2 * Math.PI * 66;
   const holdOffset = holdCircumference * (1 - holdProgress);
 
   return (
     <div className="pb-28 relative overflow-hidden">
-      {/* Scenic desert fort top backdrop matching Page 10 */}
       <div className="absolute inset-x-0 top-0 h-72 pointer-events-none">
         <img
           src={IMAGES.fort}
@@ -366,6 +464,18 @@ export const SosView: React.FC = () => {
       <AtharBrandHeader subtitleMode="motto" />
 
       <div className="relative z-10 px-4 space-y-3.5">
+        {/* Offline status notice when signal drops */}
+        {!isOnline && (
+          <div className="rounded-[18px] bg-[#3A281A]/90 text-[#FBEFD8] px-3.5 py-2 flex items-center gap-2 text-xs font-semibold">
+            <WifiOff className="w-4 h-4 text-[#F3BE63] shrink-0" />
+            <span>
+              {lang === 'ar'
+                ? 'وضع عدم الاتصال نشط — إحداثيات GPS وأقرب مستشفى صحة ومحطة أدنوك محفوظة على جهازك.'
+                : 'Offline Mode Active — GPS, nearest SEHA hospital & ADNOC station are cached on-device.'}
+            </span>
+          </div>
+        )}
+
         {/* SOS Title + Hold-for-3-seconds Glowing Terracotta Orb (Page 10) */}
         <div className="text-center pt-1">
           <h1 className="text-[36px] font-black text-[#BA4B2B] leading-none tracking-tight">
@@ -374,7 +484,6 @@ export const SosView: React.FC = () => {
           <p className="text-sm font-semibold text-[#4B3D2A] mt-0.5">{copy.sos.helpIsClose}</p>
 
           <div className="relative w-36 h-36 mx-auto my-4 flex items-center justify-center select-none">
-            {/* Hold progress ring */}
             <svg
               viewBox="0 0 144 144"
               className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
@@ -429,7 +538,7 @@ export const SosView: React.FC = () => {
 
         {/* "You are here" Offline-Resilient GPS Recovery Card (Page 10) */}
         <section className="glass-panel rounded-[26px] p-3.5 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold text-[15px] text-[#312615]">
               <MapPin className="w-4 h-4 text-[#8E6524]" />
               <span>{copy.sos.youAreHere}</span>
@@ -437,7 +546,7 @@ export const SosView: React.FC = () => {
             <button
               type="button"
               onClick={requestGps}
-              className="text-[10.5px] font-semibold text-[#6F6047] inline-flex items-center gap-1 hover:text-[#312615]"
+              className="text-[10.5px] font-semibold text-[#5E6D35] bg-[#EDF3E4]/90 border border-[#C3D2A5] rounded-full px-2.5 py-0.5 inline-flex items-center gap-1 hover:brightness-95"
             >
               <Crosshair className="w-3 h-3" />
               <span>{copy.sos.lastUpdated}</span>
@@ -445,7 +554,6 @@ export const SosView: React.FC = () => {
           </div>
 
           <div className="flex items-stretch gap-3">
-            {/* Compact satellite/desert visual radar preview matching Page 10 */}
             <a
               href={googleMapsUrl(coords.lat, coords.lng)}
               target="_blank"
@@ -518,7 +626,51 @@ export const SosView: React.FC = () => {
             </div>
           </div>
 
-          {/* 1-tap WhatsApp SOS Pin CTA */}
+          {/* Cached Offline Nearest SEHA Hospital + ADNOC Station Quick Strip */}
+          {(nearestSeha || nearestAdnoc) && (
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              {nearestSeha && (
+                <a
+                  href={googleMapsUrl(nearestSeha.lat, nearestSeha.lng)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="glass-tile rounded-[16px] p-2.5 flex items-start gap-2 hover:bg-white/75 transition"
+                >
+                  <HeartPulse className="w-4 h-4 text-[#C62828] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-[9.5px] font-bold uppercase text-[#8A3B22]">
+                      {lang === 'ar' ? 'أقرب مستشفى صحة' : 'Nearest SEHA'}
+                    </div>
+                    <div className="text-[11px] font-bold text-[#312615] truncate">
+                      {lang === 'ar' ? nearestSeha.name_ar : nearestSeha.name_en}
+                    </div>
+                    <div className="text-[10px] text-[#6B5B44]">{nearestSeha.distKm.toFixed(1)} km</div>
+                  </div>
+                </a>
+              )}
+              {nearestAdnoc && (
+                <a
+                  href={googleMapsUrl(nearestAdnoc.lat, nearestAdnoc.lng)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="glass-tile rounded-[16px] p-2.5 flex items-start gap-2 hover:bg-white/75 transition"
+                >
+                  <Fuel className="w-4 h-4 text-[#1D5FD6] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-[9.5px] font-bold uppercase text-[#1E4A99]">
+                      {lang === 'ar' ? 'أقرب محطة أدنوك' : 'Nearest ADNOC'}
+                    </div>
+                    <div className="text-[11px] font-bold text-[#312615] truncate">
+                      {lang === 'ar' ? nearestAdnoc.name_ar : nearestAdnoc.name_en}
+                    </div>
+                    <div className="text-[10px] text-[#6B5B44]">{nearestAdnoc.distKm.toFixed(1)} km</div>
+                  </div>
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* 1-tap WhatsApp SOS Pin CTA (works offline to queue WhatsApp emergency pin!) */}
           <a
             id="sos-whatsapp-pin"
             href={whatsappSosHref}
@@ -555,7 +707,7 @@ export const SosView: React.FC = () => {
           })}
         </div>
 
-        {/* Nearby Help List (SEHA Hospital, Police, Civil Defence, ADNOC) matching Page 10 */}
+        {/* Nearby Help List (SEHA Hospital, ADNOC Fuel, Police, Civil Defence) matching Page 10 */}
         <section className="space-y-2">
           <h2 className="text-[19px] font-bold text-[#312615] px-0.5">{copy.sos.nearbyHelp}</h2>
           <div className="space-y-2">

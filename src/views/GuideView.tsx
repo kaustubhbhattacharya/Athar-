@@ -2,23 +2,31 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
+  Bus,
   Calendar,
   Check,
   CheckCheck,
   ChevronRight,
+  Loader2,
   Mic,
   Send,
   Sparkles,
   Tent,
+  TrainFront,
   Users,
   Utensils,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { POIS, SOUQ_ITEMS, SOUQ_STORES, TRANSIT_ROUTES } from '../data/dataset';
 import { IMAGES } from '../data/images';
 import { getCopy } from '../i18n/translations';
+import {
+  queryGroundedGuideData,
+  type DataSourceMode,
+  type GroundedGuideQueryResult,
+} from '../services/atharDataService';
 import { AtharBrandHeader, AtharDuneMark } from '../components/AtharBrandHeader';
-import type { Language, Poi, Town } from '../types/athar';
+import { VehicleTierPill } from '../components/Badges';
+import type { Language, Poi, Town, TransitRoute } from '../types/athar';
 
 interface ItineraryStop {
   slot_en: string;
@@ -36,104 +44,84 @@ interface ChatMessage {
   sender: 'user' | 'athar';
   text: string;
   time: string;
+  source?: DataSourceMode;
   itinerary?: ItineraryStop[];
+  transitPick?: TransitRoute | null;
 }
 
 function nowTime() {
   return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function generateGroundedResponse(
+function buildGroundedItinerary(
   prompt: string,
-  town: Town,
+  targetTown: Town,
   lang: Language,
+  grounded: GroundedGuideQueryResult,
   opts?: { familyOnly?: boolean; extraFood?: boolean }
-): { text: string; itinerary?: ItineraryStop[] } {
+): { text: string; itinerary: ItineraryStop[]; transitPick: TransitRoute | null } {
   const q = prompt.toLowerCase();
-  const targetTown: Town = q.includes('al ain') || q.includes('العين') ? 'Al Ain' : q.includes('liwa') || q.includes('ليوا') ? 'Liwa' : town;
-  const townName = targetTown === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
+  const townName =
+    targetTown === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
 
-  const townPois = POIS.filter((p) => p.town === targetTown);
+  const townPois = grounded.pois;
   const foodPois = townPois.filter((p) => p.category === 'Food' || p.category === 'Cafe');
-  const sedanPois = townPois.filter((p) => p.vehicle_tier === 1 && (!opts?.familyOnly || p.family_friendly));
-  const townStores = SOUQ_STORES.filter((s) => s.town === targetTown);
-  const townTransit = TRANSIT_ROUTES.filter((r) => r.town === targetTown && r.route_type !== 'Stay');
+  const sedanPois = townPois.filter(
+    (p) => p.vehicle_tier === 1 && (!opts?.familyOnly || p.family_friendly)
+  );
+  const transitOnly = grounded.transit.filter((r) => r.route_type !== 'Stay');
+  const railRoute = transitOnly.find((r) => r.route_type === 'Etihad Rail');
+  const feederRoute = transitOnly.find((r) => r.route_type === 'Feeder Bus');
+  const transitPick = railRoute || feederRoute || transitOnly[0] || null;
 
-  // Query 1: Food / Liwa Festival prices
-  if (q.includes('food') || q.includes('eat') || q.includes('طعام') || q.includes('مأكولات') || q.includes('price') || q.includes('أسعار')) {
-    const sampleItems = SOUQ_ITEMS.filter((i) =>
-      townStores.some((s) => s.slug === i.store_slug)
-    ).slice(0, 4);
-    const topFood = foodPois.slice(0, 3);
+  // Pick structured Morning / Midday / Afternoon / Sunset stops grounded in Supabase `pois`
+  const pickDistinct = (candidates: (Poi | undefined)[], used: Set<string>): Poi | undefined => {
+    for (const c of candidates) {
+      if (c && !used.has(c.slug)) {
+        used.add(c.slug);
+        return c;
+      }
+    }
+    const fallback = townPois.find((p) => !used.has(p.slug));
+    if (fallback) used.add(fallback.slug);
+    return fallback;
+  };
 
-    const stops: ItineraryStop[] = topFood.map((p, idx) => ({
-      slot_en: idx === 0 ? 'Emirati Lunch' : idx === 1 ? 'Afternoon Qahwa' : 'Dinner Table',
-      slot_ar: idx === 0 ? 'غداء إماراتي' : idx === 1 ? 'قهوة بعد الظهر' : 'عشاء تقليدي',
-      title_en: p.name_en,
-      title_ar: p.name_ar,
-      desc_en: `${p.short_description_en} (${p.price_level || 'AED 35–95'})`,
-      desc_ar: `${p.short_description_ar} (${p.price_level || '35–95 د.إ'})`,
-      image_url: p.image_url,
-      poi: p,
-    }));
-
-    const priceLineEn = sampleItems
-      .map((i) => `${i.name_en} (AED ${i.price_aed})`)
-      .join(', ');
-    const priceLineAr = sampleItems
-      .map((i) => `${i.name_ar} (${i.price_aed} د.إ)`)
-      .join('، ');
-
-    return {
-      text:
-        lang === 'ar'
-          ? `استناداً إلى بيانات أثر الموثّقة في ${townName}، تتراوح أسعار الوجبات المحلية بين 25 و95 د.إ. من أشهر الأصناف لدى الأسر المنتجة: ${priceLineAr}. إليك أبرز الموائد المحلية الموثّقة:`
-          : `Based on verified Athar records in ${townName}, local Emirati meals range from AED 25 to AED 95. Direct from local Souq families you'll find ${priceLineEn}. Here are top verified local tables:`,
-      itinerary: stops,
-    };
-  }
-
-  // Query 2: Sedan-safe / rail / no 4x4
-  if (q.includes('sedan') || q.includes('station') || q.includes('rail') || q.includes('صالون') || q.includes('محطة')) {
-    const picked = sedanPois.slice(0, 4);
-    const rail = townTransit.find((t) => t.route_type === 'Etihad Rail');
-    const bus = townTransit.find((t) => t.route_type === 'Feeder Bus');
-    const stops: ItineraryStop[] = picked.map((p, idx) => ({
-      slot_en: `Tier 1 Sedan · Stop ${idx + 1}`,
-      slot_ar: `المستوى 1 صالون · محطة ${idx + 1}`,
-      title_en: p.name_en,
-      title_ar: p.name_ar,
-      desc_en: `${p.short_description_en} ${p.step_free ? '· PoD step-free.' : ''}`,
-      desc_ar: `${p.short_description_ar} ${p.step_free ? '· مهيأ لأصحاب الهمم.' : ''}`,
-      image_url: p.image_url,
-      poi: p,
-    }));
-
-    return {
-      text:
-        lang === 'ar'
-          ? `جميع هذه الأماكن في ${townName} مصنّفة المستوى 1 (آمنة لسيارات الصالون العادية بدون دفع رباعي)${
-              rail ? ` ويمكن الوصول إليها عبر ${rail.title_ar}` : ''
-            }${bus ? ` ثم ${bus.title_ar}` : ''}:`
-          : `All of these verified spots in ${townName} are Tier 1 Normal Sedan accessible (no 4×4 needed)${
-              rail ? `, connecting smoothly from ${rail.title_en}` : ''
-            }${bus ? ` and ${bus.title_en}` : ''}:`,
-      itinerary: stops,
-    };
-  }
-
-  // Default: Grounded Relaxed One-Day Itinerary matching Page 13!
-  const morning =
-    townPois.find((p) => p.category === 'Oasis' || p.category === 'Farm') || sedanPois[0] || townPois[0];
-  const midday =
-    foodPois[0] ||
-    townPois.find((p) => p.category === 'Food' || p.category === 'Cafe') ||
-    sedanPois[1];
-  const afternoon =
-    townPois.find((p) => p.category === 'Fort' || p.category === 'Museum') || sedanPois[2] || townPois[1];
-  const sunset =
-    townPois.find((p) => p.category === 'Viewpoint' || p.category === 'Desert' || p.is_stargazing_spot) ||
-    townPois[townPois.length - 1];
+  const used = new Set<string>();
+  const morning = pickDistinct(
+    [
+      townPois.find((p) => p.category === 'Oasis' || p.category === 'Farm'),
+      sedanPois[0],
+      townPois[0],
+    ],
+    used
+  );
+  const midday = pickDistinct(
+    [
+      foodPois[0],
+      townPois.find((p) => p.category === 'Market' || p.category === 'Cafe'),
+      sedanPois[1],
+    ],
+    used
+  );
+  const afternoon = pickDistinct(
+    [
+      townPois.find((p) => p.category === 'Fort' || p.category === 'Museum' || p.category === 'Heritage'),
+      sedanPois[2],
+      townPois[2],
+    ],
+    used
+  );
+  const sunset = pickDistinct(
+    [
+      opts?.familyOnly
+        ? townPois.find((p) => (p.category === 'Viewpoint' || p.is_stargazing_spot) && p.vehicle_tier <= 2)
+        : townPois.find((p) => p.category === 'Viewpoint' || p.category === 'Desert' || p.is_stargazing_spot),
+      townPois.find((p) => p.category === 'Viewpoint' || p.category === 'Desert'),
+      townPois[townPois.length - 1],
+    ],
+    used
+  );
 
   const stops: ItineraryStop[] = [];
   if (morning) {
@@ -154,16 +142,17 @@ function generateGroundedResponse(
       slot_ar: 'الظهيرة',
       title_en: midday.name_en,
       title_ar: midday.name_ar,
-      desc_en: midday.short_description_en,
-      desc_ar: midday.short_description_ar,
+      desc_en: `${midday.short_description_en}${midday.price_level ? ` (${midday.price_level})` : ''}`,
+      desc_ar: `${midday.short_description_ar}${midday.price_level ? ` (${midday.price_level})` : ''}`,
       image_url: midday.image_url,
       poi: midday,
     });
   }
-  if (opts?.extraFood && foodPois[1]) {
+  if (opts?.extraFood && foodPois[1] && !used.has(foodPois[1].slug)) {
+    used.add(foodPois[1].slug);
     stops.push({
-      slot_en: 'Afternoon Qahwa & Dates',
-      slot_ar: 'قهوة وتمور العصر',
+      slot_en: 'Midday · Coffee & Dates',
+      slot_ar: 'الظهيرة · قهوة وتمور',
       title_en: foodPois[1].name_en,
       title_ar: foodPois[1].name_ar,
       desc_en: foodPois[1].short_description_en,
@@ -172,7 +161,7 @@ function generateGroundedResponse(
       poi: foodPois[1],
     });
   }
-  if (afternoon && afternoon.slug !== morning?.slug) {
+  if (afternoon) {
     stops.push({
       slot_en: 'Afternoon',
       slot_ar: 'العصر',
@@ -184,29 +173,59 @@ function generateGroundedResponse(
       poi: afternoon,
     });
   }
-  if (sunset && (!opts?.familyOnly || sunset.vehicle_tier <= 2)) {
+  if (sunset) {
     stops.push({
       slot_en: 'Sunset',
       slot_ar: 'الغروب',
       title_en: sunset.name_en,
       title_ar: sunset.name_ar,
-      desc_en: `${sunset.short_description_en} (${sunset.vehicle_tier_label_en})`,
-      desc_ar: `${sunset.short_description_ar} (${sunset.vehicle_tier_label_ar})`,
+      desc_en: `${sunset.short_description_en} · ${sunset.vehicle_tier_label_en}`,
+      desc_ar: `${sunset.short_description_ar} · ${sunset.vehicle_tier_label_ar}`,
       image_url: sunset.image_url,
       poi: sunset,
     });
   }
 
+  // Tailor opening copy for food / festival / sedan / PoD prompts while always delivering structured slots
+  if (q.includes('food') || q.includes('eat') || q.includes('طعام') || q.includes('مأكولات') || q.includes('price') || q.includes('أسعار')) {
+    const sampleItems = grounded.items
+      .filter((i) => grounded.stores.some((s) => s.slug === i.store_slug))
+      .slice(0, 3);
+    const pricesEn = sampleItems.map((i) => `${i.name_en} (AED ${i.price_aed})`).join(', ');
+    const pricesAr = sampleItems.map((i) => `${i.name_ar} (${i.price_aed} د.إ)`).join('، ');
+
+    return {
+      text:
+        lang === 'ar'
+          ? `استناداً إلى سجلات أثر الموثّقة في ${townName}، تتراوح أسعار المأكولات المحلية بين 25 و95 د.إ (${pricesAr || 'تمور وقهوة عربية ومجبوس'}). إليك جدول يوم كامل يتخلله أبرز الموائد الموثّقة:`
+          : `Grounded in verified Athar records for ${townName}, local dishes average AED 25–95 (${pricesEn || 'dates, qahwa & Emirati machboos'}). Here is a full Morning-to-Sunset plan weaving in top local stops:`,
+      itinerary: stops,
+      transitPick,
+    };
+  }
+
+  if (q.includes('sedan') || q.includes('station') || q.includes('rail') || q.includes('صالون') || q.includes('محطة')) {
+    return {
+      text:
+        lang === 'ar'
+          ? `جميع محطات هذا الجدول في ${townName} آمنة لسيارات الصالون (المستوى 1) بدون الحاجة لدفع رباعي، مع ربط مباشر عبر ${transitPick ? transitPick.title_ar : 'المواصلات العامة'}:`
+          : `Every stop in this ${townName} Morning-to-Sunset itinerary is verified Tier 1 Normal Sedan accessible (no 4×4 needed), paired with ${transitPick ? transitPick.title_en : 'public transit'}:`,
+      itinerary: stops,
+      transitPick,
+    };
+  }
+
   return {
     text:
       lang === 'ar'
-        ? `إليك خطة يوم مريحة في ${townName}، تجمع بين الطبيعة والتراث والإطلالات الموثّقة${
-            opts?.familyOnly ? ' (مناسبة للعائلات وسيارات الصالون)' : ''
+        ? `إليك خطة يوم منظّمة في ${townName} (الصباح، الظهيرة، العصر، الغروب) مستمدة مباشرة من قاعدة بيانات أثر الموثّقة${
+            opts?.familyOnly ? ' ومخصّصة للعائلات' : ''
           }:`
-        : `Here's a relaxed one-day plan in ${townName}, blending nature, heritage, and iconic views at an easy pace${
+        : `Here is a structured Morning-to-Sunset itinerary for ${townName}, grounded directly in verified Athar POI and transit records${
             opts?.familyOnly ? ' (family-friendly & sedan-safe)' : ''
-          }.`,
+          }:`,
     itinerary: stops,
+    transitPick,
   };
 }
 
@@ -220,15 +239,20 @@ export const GuideView: React.FC = () => {
     setSelectedPoi,
     addBooking,
     setActiveTab,
+    dataBundle,
   } = useApp();
   const copy = getCopy(lang);
   const townLabel = town === 'Liwa' ? (lang === 'ar' ? 'ليوا' : 'Liwa') : lang === 'ar' ? 'العين' : 'Al Ain';
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [isQuerying, setIsQuerying] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const sendMessage = (text: string, opts?: { familyOnly?: boolean; extraFood?: boolean }) => {
+  const sendMessage = async (
+    text: string,
+    opts?: { familyOnly?: boolean; extraFood?: boolean }
+  ) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     const t = nowTime();
@@ -238,22 +262,44 @@ export const GuideView: React.FC = () => {
       text: trimmed,
       time: t,
     };
-    const reply = generateGroundedResponse(trimmed, town, lang, opts);
+    setMessages((prev) => [...prev, userMsg]);
+    setInput('');
+    setSavedNotice(false);
+    setIsQuerying(true);
+
+    const q = trimmed.toLowerCase();
+    const targetTown: Town =
+      q.includes('al ain') || q.includes('العين')
+        ? 'Al Ain'
+        : q.includes('liwa') || q.includes('ليوا')
+          ? 'Liwa'
+          : town;
+    const sedanOnly = q.includes('sedan') || q.includes('صالون') || Boolean(opts?.familyOnly);
+    const podOnly = q.includes('wheelchair') || q.includes('pod') || q.includes('أصحاب الهمم');
+
+    const grounded = await queryGroundedGuideData(targetTown, dataBundle, {
+      familyOnly: opts?.familyOnly,
+      sedanOnly,
+      podOnly,
+    });
+
+    const reply = buildGroundedItinerary(trimmed, targetTown, lang, grounded, opts);
     const botMsg: ChatMessage = {
       id: `a-${Date.now() + 1}`,
       sender: 'athar',
       text: reply.text,
-      time: t,
+      time: nowTime(),
+      source: grounded.source,
       itinerary: reply.itinerary,
+      transitPick: reply.transitPick,
     };
-    setMessages((prev) => [...prev, userMsg, botMsg]);
-    setInput('');
-    setSavedNotice(false);
+    setMessages((prev) => [...prev, botMsg]);
+    setIsQuerying(false);
   };
 
   useEffect(() => {
     if (guideSeedPrompt) {
-      sendMessage(guideSeedPrompt);
+      void sendMessage(guideSeedPrompt);
       clearGuideSeedPrompt();
     }
   }, [guideSeedPrompt]);
@@ -289,7 +335,6 @@ export const GuideView: React.FC = () => {
         <AtharBrandHeader subtitleMode="tagline" />
 
         <div className="relative flex-1 flex flex-col justify-between">
-          {/* Scenic desert fort fading background matching Page 16 */}
           <div className="relative px-4 pt-2 pb-4 text-center">
             <Sparkles className="w-7 h-7 text-[#C49033] mx-auto mb-1 stroke-[1.5]" />
             <h1 className="text-[30px] font-extrabold text-[#312615] tracking-tight leading-tight">
@@ -301,7 +346,6 @@ export const GuideView: React.FC = () => {
           </div>
 
           <div className="relative px-4 space-y-2.5">
-            {/* Soft scenic backdrop behind suggestion cards matching Page 16 */}
             <div className="absolute -top-16 inset-x-0 h-56 overflow-hidden pointer-events-none opacity-85">
               <img
                 src={town === 'Liwa' ? IMAGES.dunes : IMAGES.fort}
@@ -322,7 +366,7 @@ export const GuideView: React.FC = () => {
                   <button
                     key={prompt}
                     type="button"
-                    onClick={() => sendMessage(prompt)}
+                    onClick={() => void sendMessage(prompt)}
                     className="w-full glass-panel rounded-[22px] px-3.5 py-3 flex items-center gap-3 text-start transition hover:bg-white/80 active:scale-[0.99]"
                   >
                     <span className="w-10 h-10 rounded-[14px] bg-[#F7E5B8]/85 border border-white/80 flex items-center justify-center text-[#5A451C] shrink-0">
@@ -338,11 +382,10 @@ export const GuideView: React.FC = () => {
             </div>
           </div>
 
-          {/* Bottom Ask Athar Input Pill (Page 16) */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              sendMessage(input);
+              void sendMessage(input);
             }}
             className="px-4 pt-4"
           >
@@ -358,7 +401,7 @@ export const GuideView: React.FC = () => {
               />
               <button
                 type="button"
-                onClick={() => sendMessage(copy.guide.prompts[0])}
+                onClick={() => void sendMessage(copy.guide.prompts[0])}
                 className="glass-tile w-9 h-9 rounded-full flex items-center justify-center text-[#6A5A42]"
                 aria-label="Voice prompt"
               >
@@ -380,14 +423,13 @@ export const GuideView: React.FC = () => {
   }
 
   // =========================================================================
-  // ACTIVE CHAT & ITINERARY TIMELINE (Page 13)
+  // ACTIVE CHAT & GROUNDED SUPABASE ITINERARY TIMELINE (Page 13)
   // =========================================================================
   return (
     <div className="pb-28 flex flex-col min-h-[calc(100dvh-20px)]">
       <AtharBrandHeader compact subtitleMode="tagline" />
 
       <div className="px-4 flex-1 flex flex-col space-y-3">
-        {/* Guide Top Banner Card matching Page 13 */}
         <div className="glass-panel rounded-[22px] px-3.5 py-2.5 flex items-center gap-3">
           <button
             type="button"
@@ -403,7 +445,6 @@ export const GuideView: React.FC = () => {
           </div>
         </div>
 
-        {/* Chat Thread */}
         <div className="flex-1 space-y-3">
           {messages.map((msg) =>
             msg.sender === 'user' ? (
@@ -418,17 +459,28 @@ export const GuideView: React.FC = () => {
               </div>
             ) : (
               <div key={msg.id} className="glass-panel rounded-[26px] p-3.5 space-y-3">
-                <div className="flex items-center gap-2">
-                  <span className="w-7 h-7 rounded-full bg-[#FCF6E8] border border-white flex items-center justify-center">
-                    <AtharDuneMark className="w-5 h-3" />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-7 h-7 rounded-full bg-[#FCF6E8] border border-white flex items-center justify-center">
+                      <AtharDuneMark className="w-5 h-3" />
+                    </span>
+                    <span className="font-bold text-xs text-[#362B19]">Athar</span>
+                    <span className="text-[10.5px] text-[#7D6C53]">{msg.time}</span>
+                  </div>
+                  <span className="rounded-full bg-[#EDF3E4] border border-[#C3D2A5] px-2 py-0.5 text-[9.5px] font-bold text-[#3C5022]">
+                    {msg.source === 'supabase'
+                      ? lang === 'ar'
+                        ? 'Supabase موثّق'
+                        : 'Live Supabase'
+                      : lang === 'ar'
+                        ? 'محفوظ محلياً'
+                        : 'Offline Verified'}
                   </span>
-                  <span className="font-bold text-xs text-[#362B19]">Athar</span>
-                  <span className="text-[10.5px] text-[#7D6C53]">{msg.time}</span>
                 </div>
 
                 <p className="text-[13px] text-[#3F3320] leading-relaxed">{msg.text}</p>
 
-                {/* Timeline Itinerary Card matching Page 13 */}
+                {/* Structured Morning / Midday / Afternoon / Sunset Timeline Card */}
                 {msg.itinerary && msg.itinerary.length > 0 && (
                   <div className="glass-tile rounded-[22px] p-2.5 space-y-2 relative">
                     {msg.itinerary.map((stop, idx) => (
@@ -437,7 +489,6 @@ export const GuideView: React.FC = () => {
                         onClick={() => stop.poi && setSelectedPoi(stop.poi)}
                         className="flex items-center gap-2.5 p-1.5 rounded-[16px] hover:bg-white/45 transition cursor-pointer"
                       >
-                        {/* Golden timeline node */}
                         <div className="flex flex-col items-center self-stretch justify-center w-4 shrink-0">
                           <span
                             className={`w-3 h-3 rounded-full border-2 border-[#B38735] ${
@@ -455,10 +506,13 @@ export const GuideView: React.FC = () => {
                         </div>
 
                         <div className="flex-1 min-w-0">
-                          <div className="text-[10.5px] font-bold text-[#6E6034]">
-                            {lang === 'ar' ? stop.slot_ar : stop.slot_en}
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[10.5px] font-bold text-[#6E6034]">
+                              {lang === 'ar' ? stop.slot_ar : stop.slot_en}
+                            </span>
+                            {stop.poi && <VehicleTierPill tier={stop.poi.vehicle_tier} lang={lang} />}
                           </div>
-                          <div className="text-[13px] font-bold text-[#312615] truncate">
+                          <div className="text-[13px] font-bold text-[#312615] truncate mt-0.5">
                             {lang === 'ar' ? stop.title_ar : stop.title_en}
                           </div>
                           <p className="text-[11px] text-[#64553F] line-clamp-2 leading-snug">
@@ -469,8 +523,54 @@ export const GuideView: React.FC = () => {
                     ))}
                   </div>
                 )}
+
+                {/* Grounded Transit Route Card from Supabase `transit_routes` */}
+                {msg.transitPick && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('trips')}
+                    className="w-full text-start rounded-[18px] bg-[#EFE9D6]/85 border border-white/80 p-2.5 flex items-center gap-2.5 hover:bg-white/70 transition"
+                  >
+                    <span className="w-9 h-9 rounded-xl bg-[#F5DBA0] flex items-center justify-center text-[#5B4112] shrink-0">
+                      {msg.transitPick.route_type === 'Etihad Rail' ? (
+                        <TrainFront className="w-4 h-4" />
+                      ) : (
+                        <Bus className="w-4 h-4" />
+                      )}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#6D5B34]">
+                        {lang === 'ar' ? 'كيف تصل بدون دفع رباعي' : 'Getting There Without a 4×4'}
+                      </div>
+                      <div className="text-xs font-bold text-[#312615] truncate">
+                        {lang === 'ar' ? msg.transitPick.title_ar : msg.transitPick.title_en}
+                      </div>
+                      <div className="text-[10.5px] text-[#5F503A] truncate">
+                        {msg.transitPick.departure_time && msg.transitPick.arrival_time
+                          ? `${msg.transitPick.departure_time} → ${msg.transitPick.arrival_time} · `
+                          : ''}
+                        AED {msg.transitPick.price_aed}
+                        {msg.transitPick.connections_en
+                          ? ` · ${lang === 'ar' ? msg.transitPick.connections_ar : msg.transitPick.connections_en}`
+                          : ''}
+                      </div>
+                    </div>
+                    <ChevronRight className={`w-4 h-4 text-[#7D6C52] shrink-0 ${isRtl ? 'rotate-180' : ''}`} />
+                  </button>
+                )}
               </div>
             )
+          )}
+
+          {isQuerying && (
+            <div className="glass-panel rounded-[22px] p-3.5 flex items-center gap-2.5 text-xs font-semibold text-[#5E4F39]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#B68227]" />
+              <span>
+                {lang === 'ar'
+                  ? 'جارٍ البحث في سجلات أثر الموثّقة...'
+                  : 'Querying verified Athar POIs & transit routes...'}
+              </span>
+            </div>
           )}
         </div>
 
@@ -479,7 +579,7 @@ export const GuideView: React.FC = () => {
           <button
             type="button"
             onClick={() =>
-              sendMessage(
+              void sendMessage(
                 lang === 'ar' ? `أضف محطات طعام في ${townLabel}` : `Add local food stops in ${townLabel}`,
                 { extraFood: true }
               )
@@ -493,7 +593,7 @@ export const GuideView: React.FC = () => {
           <button
             type="button"
             onClick={() =>
-              sendMessage(
+              void sendMessage(
                 lang === 'ar'
                   ? `اجعل الجدول مناسباً للعائلات وسيارات الصالون في ${townLabel}`
                   : `Make it family-friendly and sedan-safe in ${townLabel}`,
@@ -520,11 +620,10 @@ export const GuideView: React.FC = () => {
           </button>
         </div>
 
-        {/* Chat Input Composer */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            sendMessage(input);
+            void sendMessage(input);
           }}
           className="glass-panel rounded-full p-1.5 ps-3.5 flex items-center gap-2"
         >
@@ -538,7 +637,8 @@ export const GuideView: React.FC = () => {
           />
           <button
             type="submit"
-            className="gold-pill w-9 h-9 rounded-full flex items-center justify-center"
+            disabled={isQuerying}
+            className="gold-pill w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-60"
             aria-label="Send"
           >
             <Send className={`w-4 h-4 ${isRtl ? 'rotate-180' : ''}`} />

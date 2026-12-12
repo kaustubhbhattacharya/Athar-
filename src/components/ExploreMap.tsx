@@ -16,30 +16,32 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import {
-  DESERT_UTILITIES,
-  googleMapsUrl,
-  haversineKm,
-  POIS,
-  TOWN_COORDS,
-  TOWN_WEATHER,
-} from '../data/dataset';
+import { googleMapsUrl, haversineKm, TOWN_COORDS } from '../data/dataset';
 import { getCopy } from '../i18n/translations';
-import { PodPill, ProvenancePill, TIER_COLORS, UTILITY_COLORS, VehicleTierPill } from './Badges';
-import type { DesertUtility, Poi, VehicleTier } from '../types/athar';
+import { CrowdPill, PodPill, ProvenancePill, TIER_COLORS, UTILITY_COLORS, VehicleTierPill } from './Badges';
+import type { DesertUtility, VehicleTier } from '../types/athar';
 
 interface ExploreMapProps {
   heightClass?: string;
 }
 
 type SelectedPin =
-  | { kind: 'poi'; data: Poi }
+  | { kind: 'poi'; slug: string }
   | { kind: 'utility'; data: DesertUtility };
 
 export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]' }) => {
-  const { lang, town, podOnly, setPodOnly, setSelectedPoi } = useApp();
+  const {
+    lang,
+    town,
+    podOnly,
+    setPodOnly,
+    setSelectedPoi,
+    pois,
+    utilities,
+    weather,
+    cyclePoiCrowdStatus,
+  } = useApp();
   const copy = getCopy(lang);
-  const weather = TOWN_WEATHER[town];
   const center = TOWN_COORDS[town];
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -50,19 +52,24 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
   const [showUtilities, setShowUtilities] = useState(true);
   const [activePin, setActivePin] = useState<SelectedPin | null>(null);
 
+  const activePoi = useMemo(() => {
+    if (!activePin || activePin.kind !== 'poi') return null;
+    return pois.find((p) => p.slug === activePin.slug) || null;
+  }, [activePin, pois]);
+
   const townPois = useMemo(() => {
-    return POIS.filter((p) => {
+    return pois.filter((p) => {
       if (p.town !== town) return false;
       if (podOnly && !p.step_free) return false;
       if (tierFilter !== 'all' && p.vehicle_tier !== tierFilter) return false;
       return true;
     });
-  }, [town, podOnly, tierFilter]);
+  }, [pois, town, podOnly, tierFilter]);
 
   const townUtilities = useMemo(() => {
     if (!showUtilities) return [];
-    return DESERT_UTILITIES.filter((u) => u.town === town);
-  }, [town, showUtilities]);
+    return utilities.filter((u) => u.town === town);
+  }, [utilities, town, showUtilities]);
 
   // Initialize MapLibre GL with free keyless OpenStreetMap raster tiles
   useEffect(() => {
@@ -156,7 +163,7 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
       `;
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        setActivePin({ kind: 'poi', data: poi });
+        setActivePin({ kind: 'poi', slug: poi.slug });
         map.easeTo({ center: [poi.lng, poi.lat], duration: 400 });
       });
 
@@ -333,22 +340,27 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
               <X className="w-3.5 h-3.5" />
             </button>
 
-            {activePin.kind === 'poi' ? (
+            {activePin.kind === 'poi' && activePoi ? (
               <div className="pe-6">
                 <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                  <VehicleTierPill tier={activePin.data.vehicle_tier} lang={lang} />
-                  <ProvenancePill badge={activePin.data.provenance_badge} lang={lang} />
-                  {activePin.data.step_free && <PodPill lang={lang} />}
+                  <VehicleTierPill tier={activePoi.vehicle_tier} lang={lang} />
+                  <ProvenancePill badge={activePoi.provenance_badge} lang={lang} />
+                  <CrowdPill
+                    status={activePoi.crowd_status}
+                    lang={lang}
+                    onToggle={() => cyclePoiCrowdStatus(activePoi.slug)}
+                  />
+                  {activePoi.step_free && <PodPill lang={lang} />}
                 </div>
                 <h4 className="font-bold text-sm text-[#322718]">
-                  {lang === 'ar' ? activePin.data.name_ar : activePin.data.name_en}
+                  {lang === 'ar' ? activePoi.name_ar : activePoi.name_en}
                 </h4>
                 <p className="text-[11.5px] text-[#64553F] line-clamp-1 mt-0.5">
-                  {lang === 'ar' ? activePin.data.short_description_ar : activePin.data.short_description_en}
+                  {lang === 'ar' ? activePoi.short_description_ar : activePoi.short_description_en}
                 </p>
                 <div className="flex items-center gap-2 mt-2.5">
                   <a
-                    href={googleMapsUrl(activePin.data.lat, activePin.data.lng)}
+                    href={googleMapsUrl(activePoi.lat, activePoi.lng)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="gold-pill flex-1 rounded-full py-2 px-3 text-xs font-bold flex items-center justify-center gap-1.5"
@@ -359,7 +371,7 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
                   </a>
                   <button
                     type="button"
-                    onClick={() => setSelectedPoi(activePin.data)}
+                    onClick={() => setSelectedPoi(activePoi)}
                     className="glass-tile rounded-full py-2 px-3 text-xs font-semibold text-[#3C311F] flex items-center gap-1"
                   >
                     <Info className="w-3.5 h-3.5 text-[#9C6E27]" />
@@ -367,7 +379,7 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
                   </button>
                 </div>
               </div>
-            ) : (
+            ) : activePin.kind === 'utility' ? (
               <div className="pe-6">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#274B87] mb-0.5">
                   {activePin.data.utility_type === 'ADNOC Fuel' && <Fuel className="w-3.5 h-3.5" />}
@@ -410,7 +422,7 @@ export const ExploreMap: React.FC<ExploreMapProps> = ({ heightClass = 'h-[320px]
                   </a>
                 </div>
               </div>
-            )}
+            ) : null}
           </div>
         )}
       </div>

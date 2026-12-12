@@ -26,7 +26,7 @@ interface PlaceDetailModalProps {
 }
 
 export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({ poi, onClose }) => {
-  const { lang, isSaved, toggleSavePoi, askAthar } = useApp();
+  const { lang, isSaved, toggleSavePoi, askAthar, cyclePoiCrowdStatus } = useApp();
   const copy = getCopy(lang);
 
   const kind = poi.category === 'Food' || poi.category === 'Cafe' ? 'restaurant' : 'place';
@@ -118,7 +118,11 @@ export const PlaceDetailModal: React.FC<PlaceDetailModalProps> = ({ poi, onClose
               )}
               <ProvenancePill badge={poi.provenance_badge} lang={lang} />
               <VehicleTierPill tier={poi.vehicle_tier} lang={lang} />
-              <CrowdPill status={poi.crowd_status} lang={lang} />
+              <CrowdPill
+                status={poi.crowd_status}
+                lang={lang}
+                onToggle={() => cyclePoiCrowdStatus(poi.slug)}
+              />
             </div>
 
             <p className="text-[13px] leading-relaxed text-[#4C3F2D] mt-3">

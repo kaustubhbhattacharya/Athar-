@@ -7,6 +7,7 @@ export type CrowdStatus = 'Quiet' | 'Moderate' | 'Busy';
 export type VehicleTier = 1 | 2 | 3 | 4;
 
 export interface Poi {
+  id?: string;
   slug: string;
   name_en: string;
   name_ar: string;

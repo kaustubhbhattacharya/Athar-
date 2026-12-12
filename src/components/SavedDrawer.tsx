@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { googleMapsUrl, POIS, SOUQ_STORES, whatsappUrl } from '../data/dataset';
+import { googleMapsUrl, whatsappUrl } from '../data/dataset';
 import { resolveImage } from '../data/images';
 import { getCopy } from '../i18n/translations';
 import { AtharDuneMark } from './AtharBrandHeader';
@@ -26,6 +26,8 @@ export const SavedDrawer: React.FC = () => {
     setSelectedPoi,
     setSelectedStore,
     setActiveTab,
+    pois,
+    stores,
   } = useApp();
   const copy = getCopy(lang);
   const [tab, setTab] = useState<'store' | 'place' | 'restaurant'>('store');
@@ -36,7 +38,7 @@ export const SavedDrawer: React.FC = () => {
 
   const openSavedItem = (item: SavedItem) => {
     if (item.kind === 'store') {
-      const st = SOUQ_STORES.find((s) => s.slug === item.slug);
+      const st = stores.find((s) => s.slug === item.slug);
       if (st) {
         setSelectedStore(st);
         setActiveTab('souq');
@@ -44,7 +46,7 @@ export const SavedDrawer: React.FC = () => {
       }
       return;
     }
-    const poi = POIS.find((p) => p.slug === item.slug);
+    const poi = pois.find((p) => p.slug === item.slug);
     if (poi) {
       setSelectedPoi(poi);
       setSavedDrawerOpen(false);

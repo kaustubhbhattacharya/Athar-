@@ -44,7 +44,11 @@ export const ProvenancePill: React.FC<{ badge: ProvenanceBadge; lang: Language }
   );
 };
 
-export const CrowdPill: React.FC<{ status: CrowdStatus; lang: Language }> = ({ status, lang }) => {
+export const CrowdPill: React.FC<{
+  status: CrowdStatus;
+  lang: Language;
+  onToggle?: (e: React.MouseEvent) => void;
+}> = ({ status, lang, onToggle }) => {
   const copy = getCopy(lang);
   const styles: Record<CrowdStatus, { wrap: string; dot: string }> = {
     Quiet: { wrap: 'bg-[#EFF4E7]/90 border-[#C8D6B2] text-[#3B4E20]', dot: 'bg-[#6F8F3D]' },
@@ -52,6 +56,22 @@ export const CrowdPill: React.FC<{ status: CrowdStatus; lang: Language }> = ({ s
     Busy: { wrap: 'bg-[#F9E3DD]/90 border-[#E2ABA0] text-[#8E3522]', dot: 'bg-[#C44D34]' },
   };
   const s = styles[status];
+  if (onToggle) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle(e);
+        }}
+        title={lang === 'ar' ? 'اضغط لتحديث حالة الازدحام' : 'Tap to update live crowd status'}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition active:scale-95 hover:brightness-95 cursor-pointer ${s.wrap}`}
+      >
+        <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />
+        <span>{copy.badges[status]}</span>
+      </button>
+    );
+  }
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${s.wrap}`}>
       <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />

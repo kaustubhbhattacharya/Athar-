@@ -1,14 +1,30 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { POIS, SOUQ_STORES } from '../data/dataset';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { resolveImage } from '../data/images';
+import {
+  fetchAtharLiveData,
+  getCachedBundle,
+  getSeedBundle,
+  saveCrowdOverride,
+  type AtharLiveBundle,
+  type DataSourceMode,
+} from '../services/atharDataService';
+import {
+  fetchLiveDesertWeather,
+  getInitialWeather,
+  type LiveTownWeather,
+} from '../services/weatherService';
 import type {
+  CrowdStatus,
+  DesertUtility,
   ExploreSubView,
   Language,
   Poi,
   SavedItem,
+  SouqItem,
   SouqStore,
   TabId,
   Town,
+  TransitRoute,
   TripBooking,
 } from '../types/athar';
 
@@ -17,13 +33,23 @@ const LANG_KEY = 'athar_lang_v1';
 const TOWN_KEY = 'athar_town_v1';
 const BOOKINGS_KEY = 'athar_bookings_v1';
 
-function buildInitialSaved(): SavedItem[] {
+const CROWD_ORDER: CrowdStatus[] = ['Quiet', 'Moderate', 'Busy'];
+
+function nextCrowdStatus(current: CrowdStatus): CrowdStatus {
+  const idx = CROWD_ORDER.indexOf(current);
+  return CROWD_ORDER[(idx + 1) % CROWD_ORDER.length];
+}
+
+function buildInitialSaved(bundle: AtharLiveBundle): SavedItem[] {
   const defaultStore =
-    SOUQ_STORES.find((s) => s.slug === 'liwa-al-dhafra-dates-coop') || SOUQ_STORES[5] || SOUQ_STORES[0];
+    bundle.stores.find((s) => s.slug === 'liwa-al-dhafra-dates-coop') ||
+    bundle.stores[5] ||
+    bundle.stores[0];
   const defaultStore2 =
-    SOUQ_STORES.find((s) => s.slug === 'al-nakhla-crafts') || SOUQ_STORES[1];
-  const defaultPlace = POIS.find((p) => p.slug === 'al-jahili-fort') || POIS[0];
-  const defaultRest = POIS.find((p) => p.category === 'Food' || p.category === 'Cafe') || POIS[2];
+    bundle.stores.find((s) => s.slug === 'al-nakhla-crafts') || bundle.stores[1];
+  const defaultPlace = bundle.pois.find((p) => p.slug === 'al-jahili-fort') || bundle.pois[0];
+  const defaultRest =
+    bundle.pois.find((p) => p.category === 'Food' || p.category === 'Cafe') || bundle.pois[2];
 
   const items: SavedItem[] = [];
   if (defaultStore) {
@@ -37,14 +63,14 @@ function buildInitialSaved(): SavedItem[] {
       subtitle_ar: defaultStore.description_ar,
       location_en: `${defaultStore.town}, Abu Dhabi`,
       location_ar: `${defaultStore.town_ar}، أبوظبي`,
-      image_url: defaultStore.image_url,
+      image_url: resolveImage(defaultStore.image_url),
       whatsapp_number: defaultStore.whatsapp_number,
       lat: defaultStore.lat,
       lng: defaultStore.lng,
       savedAt: Date.now() - 120000,
     });
   }
-  if (defaultStore2) {
+  if (defaultStore2 && defaultStore2.slug !== defaultStore?.slug) {
     items.push({
       id: `store:${defaultStore2.slug}`,
       kind: 'store',
@@ -55,7 +81,7 @@ function buildInitialSaved(): SavedItem[] {
       subtitle_ar: defaultStore2.description_ar,
       location_en: `${defaultStore2.town}, Abu Dhabi`,
       location_ar: `${defaultStore2.town_ar}، أبوظبي`,
-      image_url: defaultStore2.image_url,
+      image_url: resolveImage(defaultStore2.image_url),
       whatsapp_number: defaultStore2.whatsapp_number,
       lat: defaultStore2.lat,
       lng: defaultStore2.lng,
@@ -73,7 +99,7 @@ function buildInitialSaved(): SavedItem[] {
       subtitle_ar: defaultPlace.short_description_ar,
       location_en: `${defaultPlace.town}, Abu Dhabi`,
       location_ar: `${defaultPlace.town_ar}، أبوظبي`,
-      image_url: defaultPlace.image_url,
+      image_url: resolveImage(defaultPlace.image_url),
       whatsapp_number: defaultPlace.whatsapp_number,
       lat: defaultPlace.lat,
       lng: defaultPlace.lng,
@@ -91,7 +117,7 @@ function buildInitialSaved(): SavedItem[] {
       subtitle_ar: defaultRest.short_description_ar,
       location_en: `${defaultRest.town}, Abu Dhabi`,
       location_ar: `${defaultRest.town_ar}، أبوظبي`,
-      image_url: defaultRest.image_url,
+      image_url: resolveImage(defaultRest.image_url),
       whatsapp_number: defaultRest.whatsapp_number,
       lat: defaultRest.lat,
       lng: defaultRest.lng,
@@ -130,11 +156,34 @@ interface AppContextValue {
   addBooking: (booking: TripBooking) => void;
   podOnly: boolean;
   setPodOnly: (v: boolean | ((prev: boolean) => boolean)) => void;
+  // Live Supabase + Offline-Fallback Data
+  dataBundle: AtharLiveBundle;
+  pois: Poi[];
+  utilities: DesertUtility[];
+  stores: SouqStore[];
+  souqItems: SouqItem[];
+  transitRoutes: TransitRoute[];
+  dataSource: DataSourceMode;
+  isOnline: boolean;
+  refreshLiveData: () => Promise<void>;
+  cyclePoiCrowdStatus: (slug: string) => void;
+  cycleStoreCrowdStatus: (slug: string) => void;
+  // Live Open-Meteo Weather
+  weather: LiveTownWeather;
+  refreshWeather: (targetTown?: Town) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [dataBundle, setDataBundle] = useState<AtharLiveBundle>(
+    () => getCachedBundle() || getSeedBundle()
+  );
+
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
   const [lang, setLangState] = useState<Language>(() => {
     try {
       const saved = localStorage.getItem(LANG_KEY);
@@ -153,10 +202,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
+  const [weatherByTown, setWeatherByTown] = useState<Record<Town, LiveTownWeather>>(() => ({
+    Liwa: getInitialWeather('Liwa'),
+    'Al Ain': getInitialWeather('Al Ain'),
+  }));
+
   const [activeTab, setActiveTab] = useState<TabId>('explore');
   const [exploreView, setExploreView] = useState<ExploreSubView>('overview');
-  const [selectedPoi, setSelectedPoi] = useState<Poi | null>(null);
-  const [selectedStore, setSelectedStore] = useState<SouqStore | null>(null);
+  const [selectedPoiSlug, setSelectedPoiSlug] = useState<string | null>(null);
+  const [selectedStoreSlug, setSelectedStoreSlug] = useState<string | null>(null);
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
   const [guideSeedPrompt, setGuideSeedPrompt] = useState<string | null>(null);
   const [podOnly, setPodOnly] = useState(false);
@@ -176,7 +230,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore storage errors
     }
-    return buildInitialSaved();
+    return buildInitialSaved(getCachedBundle() || getSeedBundle());
   });
 
   const [bookings, setBookings] = useState<TripBooking[]>(() => {
@@ -191,6 +245,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return [];
   });
+
+  const refreshLiveData = useCallback(async () => {
+    const fresh = await fetchAtharLiveData();
+    setDataBundle(fresh);
+  }, []);
+
+  const refreshWeather = useCallback(async (targetTown?: Town) => {
+    const townsToFetch: Town[] = targetTown ? [targetTown] : ['Liwa', 'Al Ain'];
+    const results = await Promise.all(
+      townsToFetch.map(async (t) => [t, await fetchLiveDesertWeather(t)] as const)
+    );
+    setWeatherByTown((prev) => {
+      const next = { ...prev };
+      results.forEach(([t, w]) => {
+        next[t] = w;
+      });
+      return next;
+    });
+  }, []);
+
+  // Initial sync with live Supabase + Open-Meteo API
+  useEffect(() => {
+    void refreshLiveData();
+    void refreshWeather();
+  }, [refreshLiveData, refreshWeather]);
+
+  // Listen to browser online/offline transitions
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      void refreshLiveData();
+      void refreshWeather();
+    };
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [refreshLiveData, refreshWeather]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -228,7 +323,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setLang = (l: Language) => setLangState(l);
   const toggleLang = () => setLangState((prev) => (prev === 'en' ? 'ar' : 'en'));
-  const setTown = (t: Town) => setTownState(t);
+  const setTown = (t: Town) => {
+    setTownState(t);
+    void refreshWeather(t);
+  };
+
+  const selectedPoi = useMemo(
+    () => (selectedPoiSlug ? dataBundle.pois.find((p) => p.slug === selectedPoiSlug) || null : null),
+    [selectedPoiSlug, dataBundle.pois]
+  );
+
+  const selectedStore = useMemo(
+    () =>
+      selectedStoreSlug
+        ? dataBundle.stores.find((s) => s.slug === selectedStoreSlug) || null
+        : null,
+    [selectedStoreSlug, dataBundle.stores]
+  );
+
+  const setSelectedPoi = useCallback((p: Poi | null) => setSelectedPoiSlug(p ? p.slug : null), []);
+  const setSelectedStore = useCallback(
+    (s: SouqStore | null) => setSelectedStoreSlug(s ? s.slug : null),
+    []
+  );
+
+  const cyclePoiCrowdStatus = useCallback((slug: string) => {
+    setDataBundle((prev) => {
+      const target = prev.pois.find((p) => p.slug === slug);
+      if (!target) return prev;
+      const next = nextCrowdStatus(target.crowd_status);
+      saveCrowdOverride('pois', slug, next);
+      return {
+        ...prev,
+        pois: prev.pois.map((p) => (p.slug === slug ? { ...p, crowd_status: next } : p)),
+      };
+    });
+  }, []);
+
+  const cycleStoreCrowdStatus = useCallback((slug: string) => {
+    setDataBundle((prev) => {
+      const target = prev.stores.find((s) => s.slug === slug);
+      if (!target) return prev;
+      const next = nextCrowdStatus(target.crowd_status);
+      saveCrowdOverride('stores', slug, next);
+      return {
+        ...prev,
+        stores: prev.stores.map((s) => (s.slug === slug ? { ...s, crowd_status: next } : s)),
+      };
+    });
+  }, []);
 
   const isSaved = (id: string) => savedItems.some((item) => item.id === id);
 
@@ -250,7 +393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           subtitle_ar: poi.short_description_ar,
           location_en: `${poi.town}, Abu Dhabi`,
           location_ar: `${poi.town_ar}، أبوظبي`,
-          image_url: poi.image_url,
+          image_url: resolveImage(poi.image_url),
           whatsapp_number: poi.whatsapp_number,
           lat: poi.lat,
           lng: poi.lng,
@@ -278,7 +421,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           subtitle_ar: store.description_ar,
           location_en: `${store.town}, Abu Dhabi`,
           location_ar: `${store.town_ar}، أبوظبي`,
-          image_url: store.image_url,
+          image_url: resolveImage(store.image_url),
           whatsapp_number: store.whatsapp_number,
           lat: store.lat,
           lng: store.lng,
@@ -294,8 +437,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const askAthar = (prompt: string) => {
-    setSelectedPoi(null);
-    setSelectedStore(null);
+    setSelectedPoiSlug(null);
+    setSelectedStoreSlug(null);
     setGuideSeedPrompt(prompt);
     setActiveTab('guide');
   };
@@ -336,6 +479,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addBooking,
       podOnly,
       setPodOnly,
+      dataBundle,
+      pois: dataBundle.pois,
+      utilities: dataBundle.utilities,
+      stores: dataBundle.stores,
+      souqItems: dataBundle.items,
+      transitRoutes: dataBundle.transit,
+      dataSource: dataBundle.source,
+      isOnline,
+      refreshLiveData,
+      cyclePoiCrowdStatus,
+      cycleStoreCrowdStatus,
+      weather: weatherByTown[town],
+      refreshWeather,
     }),
     [
       lang,
@@ -343,12 +499,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeTab,
       exploreView,
       selectedPoi,
+      setSelectedPoi,
       selectedStore,
+      setSelectedStore,
       savedDrawerOpen,
       savedItems,
       guideSeedPrompt,
       bookings,
       podOnly,
+      dataBundle,
+      isOnline,
+      refreshLiveData,
+      cyclePoiCrowdStatus,
+      cycleStoreCrowdStatus,
+      weatherByTown,
+      refreshWeather,
     ]
   );
 
